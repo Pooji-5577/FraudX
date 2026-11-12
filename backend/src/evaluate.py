@@ -53,8 +53,15 @@ def metrics_at_threshold(y_true, probabilities, threshold: float, cost_fp: float
     }
 
 
+# Illustrative error costs used to pick the review threshold. They are assumptions, not
+# observed losses: $5 to review a legitimate payment, $100 for a missed fraud. (At the
+# earlier $500 the cost-optimal rule on IEEE-CIS flagged ~42% of transactions.)
+COST_FP = 5.0
+COST_FN = 100.0
+
+
 def sweep_thresholds(
-    y_true, probabilities, thresholds=None, cost_fp: float = 5.0, cost_fn: float = 500.0
+    y_true, probabilities, thresholds=None, cost_fp: float = COST_FP, cost_fn: float = COST_FN
 ) -> pd.DataFrame:
     if cost_fp < 0 or cost_fn < 0:
         raise ValueError("costs must be non-negative")
@@ -95,8 +102,8 @@ def write_evaluation_artifacts(
     output_dir: Path,
     decision_threshold: float,
     validation_selection: dict,
-    cost_fp: float = 5.0,
-    cost_fn: float = 500.0,
+    cost_fp: float = COST_FP,
+    cost_fn: float = COST_FN,
 ) -> dict:
     metrics_dir = output_dir / "metrics"
     figures_dir = output_dir / "figures"

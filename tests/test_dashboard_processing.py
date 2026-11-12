@@ -37,132 +37,94 @@ def _transactions():
         {
             "transaction_id": f"order-{i}",
             "timestamp": (base + pd.Timedelta(minutes=10 * i)).isoformat(),
-            "user_id": "order-user",
-            "device_id": "order-device",
-            "card_id": "order-card",
             "amount": 100 + i,
-            "billing_country": "IN",
-            "ip_country": "IN",
-            "merchant_category": "grocery",
+            "card1": 4321,
+            "ProductCD": "W",
+            "P_emaildomain": "gmail.com",
         }
         for i in range(5)
     ])
 
 
-def test_uploaded_csv_columns_are_detected_and_missing_model_fields_are_inferred():
+def test_ieee_cis_columns_are_detected_and_passed_through():
     raw = pd.DataFrame([
         {
-            "Txn": "pay_demo_015",
-            "User ID": "CUST_0020",
-            "Amount": "INR 399.00",
-            "Method": "Upi",
-            "Velocity": "1/24hr",
-            "IP Address": "49.36.187.29",
-            "Billing Country": "IN",
-            "Device": "Samsung S24",
-            "Timestamp": "2026-08-01 16:56:38 UTC",
+            "TransactionID": 2987000,
+            "TransactionDT": 86400,
+            "TransactionAmt": 68.5,
+            "ProductCD": "W",
+            "card1": 13926,
+            "card4": "discover",
+            "addr1": 315.0,
+            "P_emaildomain": "gmail.com",
+            "id-01": -5.0,  # the Kaggle test_identity file spells this with a hyphen
+            "DeviceInfo": "SM-A300H",
+            "isFraud": 1,
+            "NotAModelColumn": "x",
         }
     ])
 
     result = normalize_uploaded_transactions(raw)
+    row = result["transactions"].iloc[0]
 
-    assert result["transactions"].iloc[0].to_dict() == {
-        "transaction_id": "pay_demo_015",
-        "timestamp": pd.Timestamp("2026-08-01 16:56:38+00:00"),
-        "user_id": "CUST_0020",
-        "device_id": "Samsung S24",
-        "card_id": "inferred-card-CUST_0020-Upi",
-        "amount": 399.0,
-        "billing_country": "IN",
-        "ip_country": "IN",
-        "merchant_category": "Upi",
-        "currency": "INR",
-        "uploaded_velocity_per_hour": 1 / 24,
-        "ip_address": "49.36.187.29",
-    }
-    assert result["mapped"] == {
-        "Txn": "transaction_id",
-        "User ID": "user_id",
-        "Amount": "amount",
-        "Method": "merchant_category",
-        "Billing Country": "billing_country",
-        "IP Address": "ip_country",
-        "Device": "device_id",
-        "Timestamp": "timestamp",
-        "Velocity": "uploaded_velocity_per_hour",
-    }
-    assert result["inferred"] == ["card_id"]
-    assert result["ignored"] == []
+    assert row["transaction_id"] == "2987000"
+    assert row["amount"] == 68.5
+    assert row["TransactionDT"] == 86400
+    assert row["timestamp"] == pd.Timestamp("2017-12-01T00:00:00Z")  # reference 2017-11-30 + 1 day
+    assert row["card1"] == 13926
+    assert row["id_01"] == -5.0
+    assert row["DeviceInfo"] == "SM-A300H"
+    assert row["actual"] == "Fraud"
+    assert result["mapped"]["id-01"] == "id_01"
+    assert result["mapped"]["TransactionAmt"] == "amount"
+    assert result["ignored"] == ["NotAModelColumn"]
+    assert any(item.startswith("timestamp") for item in result["inferred"])
 
 
-def test_held_out_parameter_headers_are_carried_into_the_backend_payload():
+def test_reviewer_parameter_headers_are_carried_into_the_backend_payload():
     raw = pd.DataFrame([
         {
             "Txn": "pay_clean_003",
-            "Amount (₹)": "249",
+            "TransactionDT": 3600,
+            "Amount": "249",
+            "card1": 1000,
             "Velocity": "2",
-            "IP/billing": "Mismatch",
-            "Device": "New",
             "Amt. dev.": "1.25",
             "Hour": "10:18 AM",
             "Actual": "Fraud",
         }
     ])
 
-    result = normalize_uploaded_transactions(raw)
-    row = result["transactions"].iloc[0]
+    row = normalize_uploaded_transactions(raw)["transactions"].iloc[0]
 
     assert row["transaction_id"] == "pay_clean_003"
-    assert row["uploaded_velocity_per_hour"] == 2.0
-    assert row["ip_billing"] == "Mismatch"
-    assert row["device"] == "New"
+    assert row["velocity"] == 2.0
     assert row["amount_deviation"] == 1.25
     assert row["hour"] == 10
     assert row["actual"] == "Fraud"
-    assert result["ignored"] == []
 
 
-def test_table_display_headers_are_mapped_back_to_real_model_inputs():
-    raw = pd.DataFrame([
-        {
-            "Transaction ID": "pay_legit_030",
-            "Date & Time": "2026-08-17 21:52:00 UTC",
-            "User": "CUST_0018",
-            "Amount": "INR 249.00",
-            "Method": "Card",
-            "Velocity/hr": "12",
-            "Geo mismatch": "Mismatch",
-            "Risk score": "0.44",
-            "Status": "Flagged",
-            "Reasons": "Geography mismatch",
-        }
-    ])
-
-    result = normalize_uploaded_transactions(raw)
-    row = result["transactions"].iloc[0]
-
-    assert row["transaction_id"] == "pay_legit_030"
-    assert row["uploaded_velocity_per_hour"] == 12.0
-    assert row["ip_billing"] == "Mismatch"
-    assert row["ip_country"] == "EXTERNAL"
-    assert result["mapped"]["Velocity/hr"] == "uploaded_velocity_per_hour"
-    assert result["mapped"]["Geo mismatch"] == "ip_billing"
-    assert result["ignored"] == ["Risk score", "Status", "Reasons"]
+def test_upload_missing_a_required_column_is_rejected_with_a_clear_message():
+    with pytest.raises(ValueError, match="amount column"):
+        normalize_uploaded_transactions(pd.DataFrame({"card1": [1], "TransactionDT": [0]}))
+    with pytest.raises(ValueError, match="card1"):
+        normalize_uploaded_transactions(pd.DataFrame({"TransactionAmt": [5.0], "TransactionDT": [0]}))
+    with pytest.raises(ValueError, match="TransactionDT"):
+        normalize_uploaded_transactions(pd.DataFrame({"TransactionAmt": [5.0], "card1": [1]}))
 
 
-def test_uploaded_csv_can_score_with_only_an_amount_column():
-    raw = pd.DataFrame({"Transaction Amount": ["1,299.50", "INR 49"]})
+def test_upload_amount_cleaning_and_inferred_transaction_ids():
+    raw = pd.DataFrame({
+        "Transaction Amount": ["1,299.50", "USD 49"],
+        "card1": [1, 2],
+        "TransactionDT": [0, 60],
+    })
 
-    result = normalize_uploaded_transactions(raw)
-    transactions = result["transactions"]
+    transactions = normalize_uploaded_transactions(raw)["transactions"]
 
     assert transactions["amount"].tolist() == [1299.5, 49.0]
     assert transactions["transaction_id"].tolist() == ["upload-row-000001", "upload-row-000002"]
     assert transactions["timestamp"].is_monotonic_increasing
-    assert set(result["inferred"]) == {
-        "transaction_id", "timestamp", "user_id", "device_id", "card_id",
-        "billing_country", "ip_country", "merchant_category",
-    }
 
 
 class _Response:
@@ -271,7 +233,8 @@ def test_scored_upload_becomes_dashboard_transaction_data():
     dashboard = uploaded_scores_to_dashboard_transactions(scored, review_threshold=.23)
 
     assert dashboard["payment_id"].tolist() == ["order-1", "order-0"]
-    assert dashboard["email"].tolist() == ["order-user", "order-user"]
+    assert dashboard["email"].tolist() == ["gmail.com", "gmail.com"]
+    assert dashboard["method"].tolist() == ["W", "W"]
     assert dashboard["currency"].tolist() == ["USD", "INR"]
     assert dashboard["risk_score"].tolist() == [.31, .81]
     assert dashboard["risk_status"].tolist() == ["High risk", "High risk"]

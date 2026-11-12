@@ -1,13 +1,20 @@
 {
-  "held_out_test_start": "2026-03-05 01:22:36+00:00",
-  "held_out_rows": 15000,
+  "held_out_test_start": "2018-03-30 19:26:43+00:00",
+  "held_out_rows": 19685,
+  "sampling": "every 9th row of the held-out window",
   "method": "mean(|SHAP value|) per model feature over the held-out test set, grouped into dashboard signal names and normalized to sum to 100%",
   "signal_importance_percent": {
-    "Transaction velocity": 17.9,
-    "Geography mismatch": 20.6,
-    "New device": 3.2,
-    "Amount deviation": 42.5,
-    "Time of day": 11.5,
-    "Transaction recency": 4.3
+    "Transaction velocity": 2.2,
+    "Amount deviation": 7.7,
+    "New identity signals": 0.5,
+    "Time of day": 2.3,
+    "Transaction recency": 1.2,
+    "Card & billing profile": 15.1,
+    "Email domain": 2.9,
+    "Device & browser identity": 5.3,
+    "Vesta count features (C)": 21.2,
+    "Vesta time-delta features (D)": 13.0,
+    "Vesta match flags (M)": 6.6,
+    "Vesta engineered features (V)": 22.0
   }
 }

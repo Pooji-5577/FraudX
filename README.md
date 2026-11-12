@@ -13,7 +13,7 @@ FraudLens is a payment-risk review workspace built for the Razorpay Buildathon A
 The model produces the score and evidence. AI can explain that evidence, but it cannot change the score or take a payment action.
 
 > [!IMPORTANT]
-> FraudLens is a hackathon prototype, not a production fraud-prevention system. The model is trained and evaluated on generated data. FraudLens never automatically captures, blocks, or refunds a real payment.
+> FraudLens is a hackathon prototype, not a production fraud-prevention system. The model is trained on the public IEEE-CIS Fraud Detection dataset (Vesta, via Kaggle) and evaluated on its newest transactions. Those results describe that dataset only; they are not Razorpay or production metrics. FraudLens never automatically captures, blocks, or refunds a real payment.
 
 ## Quick start
 
@@ -40,7 +40,22 @@ Windows PowerShell activation:
 .venv\Scripts\Activate.ps1
 ```
 
-### 2. Start the API
+### 2. Download the training data
+
+The model trains on the [IEEE-CIS Fraud Detection](https://www.kaggle.com/competitions/ieee-fraud-detection/data) data from Kaggle. The files are not in this repository: they are about 680 MB and are covered by the competition rules.
+
+1. Sign in to Kaggle and accept the competition rules on the data page.
+2. Download `ieee-fraud-detection.zip`.
+3. Extract only the two training files into `backend/data/ieee/`:
+
+   ```bash
+   mkdir -p backend/data/ieee
+   unzip -j ieee-fraud-detection.zip train_transaction.csv train_identity.csv -d backend/data/ieee
+   ```
+
+You only need the data to retrain or recompute feature importance. The checked-in model in `backend/models/` lets the API and dashboard run without it.
+
+### 3. Start the API
 
 ```bash
 python -m uvicorn backend.api.main:app --reload --port 8000
@@ -48,7 +63,7 @@ python -m uvicorn backend.api.main:app --reload --port 8000
 
 The API documentation is available at [http://localhost:8000/docs](http://localhost:8000/docs).
 
-### 3. Start the dashboard
+### 4. Start the dashboard
 
 Open a second terminal in the repository, activate the environment, and run:
 
@@ -85,23 +100,23 @@ FraudLens keeps its demo, model, and Razorpay flows separate.
 
 | Area | Data source | Behavior |
 |---|---|---|
-| Dashboard demo | 80 generated UI fixtures | Uses deterministic rule-based display scores. Actions update only the current Streamlit session. |
-| Fraud model | 50,000 reproducible synthetic transactions | Trains and evaluates XGBoost using chronological features and synthetic fraud labels. |
-| CSV scoring | Analyst-uploaded model-ready data | Sends the batch to FastAPI, calculates XGBoost scores and SHAP evidence, and optionally stores results in Supabase. |
+| Dashboard demo | 80 generated UI fixtures | Uses deterministic rule-based display scores. Actions update only the current Streamlit session. These fixtures are still synthetic. |
+| Fraud model | IEEE-CIS Fraud Detection (590,540 real, anonymized e-commerce transactions) | Trains and evaluates XGBoost on chronological features and the dataset's real fraud labels. |
+| CSV scoring | Analyst-uploaded data in the IEEE-CIS (Kaggle) column format | Sends the batch to FastAPI, calculates XGBoost scores and SHAP evidence, and optionally stores results in Supabase. |
 | Razorpay integration | Razorpay Test Mode payments | Loads real Test Mode payment records and supports explicit human-approved capture or refund actions. |
 | AI explanation | Existing transaction fields and deterministic evidence | Summarizes supplied facts. It cannot invent missing evidence or initiate a payment action. |
 
-Razorpay payment records are not automatically sent to the model. The Payments API does not contain every device, geography, velocity, and customer-history field required by the trained model, so FraudLens does not create a misleading score for those rows.
+Razorpay payment records are not automatically sent to the model. The model expects Vesta's IEEE-CIS fields (card attributes, billing zip, email domains, the masked `C`, `D`, `M`, `V` and `id_*` columns), which the Razorpay Payments API does not provide, so FraudLens does not create a misleading score for those rows.
 
 ## How the system works
 
 ```text
-Synthetic data or model-ready CSV
+IEEE-CIS training data or an IEEE-CIS-format CSV
         |
         v
 FastAPI scoring service
         |
-        +--> chronological feature calculation
+        +--> chronological feature calculation (pseudo-customer history)
         +--> XGBoost probability
         +--> saved review threshold
         +--> SHAP-backed reasons and evidence
@@ -179,63 +194,85 @@ Case status and notes use the `fraud_cases` and `fraud_case_notes` Supabase tabl
 
 ## Model summary
 
-The model is trained on 50,000 generated transactions. The newest 30%, or 15,000 transactions, are reserved as the held-out test window.
+The model is trained on the [IEEE-CIS Fraud Detection](https://www.kaggle.com/competitions/ieee-fraud-detection/data) training data: 590,540 real, anonymized e-commerce transactions with 20,663 labeled frauds (3.50%), joined to identity records where available. Vesta Corporation provided the data. It spans about six months (the dataset gives only a seconds offset, so dates are approximated from a 2017-11-30 reference).
+
+The oldest 70% of transactions train the model. The newest 30% (177,162 transactions, about 2018-03-30 to 2018-05-31) are held out as the test window and used once.
 
 | Metric | Held-out result |
 |---|---:|
 | Model | Tuned, uncalibrated XGBoost |
-| Decision threshold | 0.23 |
-| Precision | 17.20% |
-| Recall | 74.92% |
-| F1 | 27.97% |
-| False-positive rate | 7.24% |
-| PR-AUC | 0.3203 |
-| ROC-AUC | 0.8594 |
-| Brier score | 0.0368 |
+| Decision threshold | 0.15 |
+| Precision | 17.84% |
+| Recall | 79.77% |
+| F1 | 29.16% |
+| False-positive rate | 13.16% |
+| Share of transactions flagged | 15.46% |
+| PR-AUC | 0.5496 |
+| ROC-AUC | 0.9094 |
+| Brier score | 0.0301 |
 
 At this threshold:
 
 | Outcome | Transactions |
 |---|---:|
-| True positives | 221 |
-| False positives | 1,064 |
-| True negatives | 13,641 |
-| False negatives | 74 |
+| True positives | 4,886 |
+| False positives | 22,502 |
+| True negatives | 148,535 |
+| False negatives | 1,239 |
+
+Compared with the other models on the same held-out window (descriptive only; this ranking did not select the saved model):
+
+| Model | PR-AUC | ROC-AUC |
+|---|---:|---:|
+| Tuned XGBoost (saved model) | 0.5496 | 0.9094 |
+| Tuned XGBoost, calibrated | 0.5421 | 0.9092 |
+| Random forest | 0.4673 | 0.8741 |
+| Logistic regression | 0.2512 | 0.8429 |
 
 ### How to interpret these results
 
-The validation policy assigns an illustrative cost of `$5` to reviewing a legitimate payment and `$500` to missing synthetic fraud. That assumption favors recall over precision.
+The validation policy assigns an illustrative cost of `$5` to reviewing a legitimate payment and `$100` to missing a fraud. Under that assumption the threshold was chosen on a validation window inside the training period, and the total illustrative cost on the held-out window is $236,410. These costs are assumptions, not observed losses. The threshold-sensitivity explorer on the Overview page lets you see how other cost ratios move the threshold.
 
-In practical terms, about 83 of every 100 synthetic transactions flagged at this threshold are false positives. This is why FraudLens is designed for human review and not automatic payment blocking.
+The threshold is sensitive to that assumption. At the earlier `$500` miss cost, the cost-optimal rule on this dataset would flag about 42% of all transactions, which is not a realistic review workload (precision about 7.5%).
 
-These costs and results are demonstration values. They are not Razorpay business metrics and do not prove production accuracy.
+In practical terms, about 82 of every 100 transactions flagged at the saved threshold are false positives. This is why FraudLens is designed for human review and not automatic payment blocking.
+
+Performance is in the range reported for this public benchmark. It is a result on one dataset from one merchant ecosystem in 2017 to 2018. It is not a Razorpay business metric and does not prove production accuracy.
 
 ### Model features and training
 
-FraudLens calculates historical features using only transactions that happened before the row being scored. Transactions with the same timestamp cannot observe one another.
+IEEE-CIS has no customer, device or country identifiers, so FraudLens builds a **pseudo-customer** from card attributes (`card1`-`card6`), billing zip (`addr1`) and an estimated account start day (`TransactionDT / 86400 - D1`). This is the common community heuristic. It will sometimes merge or split real customers, so the "customer profile" signals approximate behavior and do not verify identity.
+
+History features use only transactions that happened before the row being scored. Transactions with the same timestamp cannot observe one another.
 
 Signals include:
 
-- Card and device transaction counts over one-hour and 24-hour windows.
-- Billing-country and IP-country mismatch.
-- Deviation from the customer's earlier spending pattern.
-- Whether the device was previously seen.
-- Time since the customer's previous transaction.
-- Time-of-day behavior.
-- Interactions between amount, device, geography, velocity, and rapid repeats.
+- Card and customer-profile transaction counts over one-hour and 24-hour windows.
+- Deviation from the customer profile's earlier spending (z-score and ratio to its mean).
+- Whether the email domain, device or product code is new for the customer profile.
+- Purchaser vs recipient email-domain mismatch.
+- Time since the profile's previous transaction, and rapid repeats within five minutes.
+- Time of day and weekday.
+- Vesta's own masked columns, passed through unchanged: `C1`-`C14`, `D1`-`D15`, `M1`-`M9`, `id_*`, device type and info, and 80 of the 339 `V` columns. The 80 were chosen by gain on the training window only (`python -m backend.src.select_v_features`).
 
-Training uses a chronological 70/30 split. XGBoost parameters are selected with expanding temporal validation folds, and the operating threshold is selected on a final validation window before one evaluation on the held-out test window.
+Vesta does not disclose what the masked columns mean, so explanations for those signals can only name the column and its value.
 
-The generator and training search use seed `20260903`.
+Training uses a chronological 70/30 split. XGBoost parameters are selected with expanding temporal validation folds (a 13-candidate random search, because each candidate fits on about 400,000 rows), and the operating threshold is selected on a final validation window before one evaluation on the held-out test window.
 
-To rebuild the dataset, model, evaluation files, and global importance artifact:
+The training search uses seed `20260903`.
+
+To rebuild the model, evaluation files, and global importance artifact (after downloading the data as described in the quick start):
 
 ```bash
 python -m backend.src.train
 python -m backend.src.global_importance
 ```
 
-The saved model is written to `backend/models/fraud_detector.joblib`.
+Training takes roughly 10 minutes on a recent laptop. The saved model is written to `backend/models/fraud_detector.joblib`.
+
+### Uploading your own data
+
+The CSV tester expects the IEEE-CIS column format. Only these are required: an amount (`TransactionAmt`), `card1`, and a time (`TransactionDT` in seconds, or a `timestamp`). `TransactionID` is inferred if absent. Every other IEEE-CIS column present is used, and missing ones are treated as unknown, so accuracy falls the fewer of them a file contains. The tester disclaims which columns it used, inferred and ignored. Amounts are displayed as USD, since Vesta does not state a currency.
 
 ## Evidence reports and chat
 
@@ -271,7 +308,7 @@ Supabase can store:
 - Uploaded datasets and model outputs.
 - Analyst case statuses and notes.
 
-The synthetic fixtures and trained model artifacts remain local.
+The demo fixtures and trained model artifacts remain local. Uploaded IEEE-CIS rows are stored in the existing dataset tables, with the closest real fields mapped into their legacy columns (for example `merchant_category` holds `ProductCD`, and `ip_country` holds `unknown`).
 
 ### Setup
 
@@ -353,8 +390,8 @@ An uncaptured authorization is not immediately cancelled by FraudLens. Razorpay 
 |---|---|---|
 | `GET` | `/health` | Check whether the API is running. |
 | `GET` | `/health/storage` | Check the configured storage backend and schema. |
-| `POST` | `/score` | Score one model-ready synthetic transaction. |
-| `POST` | `/score/batch` | Score a chronological model-ready batch. |
+| `POST` | `/score` | Score one IEEE-CIS-format transaction. |
+| `POST` | `/score/batch` | Score a chronological IEEE-CIS-format batch. |
 | `POST` | `/datasets/score` | Score and optionally store an uploaded dataset. |
 | `POST` | `/report/{transaction_id}` | Build evidence for a retained scored transaction. |
 | `POST` | `/demo-report` | Build an evidence report for a dashboard demo transaction. |
@@ -366,7 +403,7 @@ An uncaptured authorization is not immediately cancelled by FraudLens. Razorpay 
 | `POST` | `/cases/{transaction_id}/status` | Create or update a case status. |
 | `POST` | `/cases/{transaction_id}/notes` | Add an analyst note to a case. |
 
-Batch scoring returns reviewer-friendly fields such as `velocity`, `ip_billing`, `device`, `amount_deviation`, `hour`, `status`, and optional `actual` labels in addition to the engineered model fields.
+Batch scoring returns reviewer-friendly fields such as `velocity`, `ip_billing`, `device`, `amount_deviation`, `hour`, `status`, and optional `actual` labels in addition to the engineered model fields. IEEE-CIS has no IP geolocation, so `ip_billing` reports `Not available`, and `device` reports `Unknown` unless `DeviceInfo` is supplied.
 
 Uploaded datasets are isolated from one another while preserving chronological feature history within each dataset. Single-transaction scoring keeps recent history in API memory.
 
@@ -426,10 +463,12 @@ frontend/
 
 backend/
   api/main.py               FastAPI routes
-  data/                     Synthetic data and generator
+  data/ieee/                IEEE-CIS Kaggle files (downloaded, git-ignored)
+  src/ieee_data.py          IEEE-CIS loader and join
+  src/select_v_features.py  Training-window V-column selection
   models/                   Saved trained model
   reports/                  Metrics and evaluation charts
-  src/features.py           Chronological feature engineering
+  src/features.py           Pseudo-customer, point-in-time feature engineering
   src/train.py              Model training and selection
   src/score.py              Single and batch scoring
   src/explain.py            SHAP evidence and reason codes
@@ -445,7 +484,12 @@ For separate deployments, install `frontend/requirements.txt` in the Streamlit s
 
 ## Known limitations
 
-- Training data and reported metrics are synthetic.
+- Reported metrics come from one public dataset (IEEE-CIS, 2017 to 2018, one merchant ecosystem). They do not measure performance on Razorpay traffic.
+- IEEE-CIS has no customer or device identifier, so the "customer profile" is a heuristic built from card attributes, billing zip and an estimated account start day.
+- Vesta masks the meaning of the `C`, `D`, `M`, `V` and most `id_*` columns, so explanations for those signals can only name the column and its value.
+- There is no IP geolocation in the data, so no billing-vs-IP country signal is available.
+- The dashboard's 80 demo transactions are still synthetic UI fixtures.
+- The $5 / $100 review costs are illustrative assumptions, and the saved threshold depends on them.
 - Real Razorpay payment rows are not model-scored without additional enrichment data.
 - There is no production webhook pipeline for real-time model scoring.
 - Test Mode capture and refund actions require a human click.
@@ -460,7 +504,7 @@ For separate deployments, install `frontend/requirements.txt` in the Streamlit s
 
 1. **Evidence before automation** — Every score should have inspectable reasons.
 2. **Humans control money movement** — No model-driven capture or refund.
-3. **Clear data boundaries** — Synthetic and Razorpay data stay separate.
+3. **Clear data boundaries** — The model's dataset, the demo fixtures and Razorpay data stay separate.
 4. **Time-aware evaluation** — Future transactions never influence earlier features.
 5. **Visible trade-offs** — False positives and costs are reported honestly.
 
@@ -468,4 +512,4 @@ For separate deployments, install `frontend/requirements.txt` in the Streamlit s
 
 The reporting structure was informed by the public [Financial Fraud Risk Engine](https://github.com/AmirhosseinHonardoust/Financial-Fraud-Risk-Engine), and the model comparison was inspired by [FraudGuard-ML](https://github.com/Arindam-GitH/FraudGuard-ML).
 
-FraudLens uses its own generated dataset, chronological feature pipeline, training process, scoring logic, enforcement code, and dashboard implementation.
+FraudLens trains on the public [IEEE-CIS Fraud Detection](https://www.kaggle.com/competitions/ieee-fraud-detection) dataset provided by Vesta Corporation through Kaggle, subject to the competition's terms. The chronological feature pipeline, training process, scoring logic, enforcement code, and dashboard implementation are its own.

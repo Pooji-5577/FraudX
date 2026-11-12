@@ -13,6 +13,23 @@ import pandas as pd
 from backend.src.review_store import SupabaseRESTClient, SupabaseStoreError
 
 
+def _ieee_value(value) -> str:
+    return "unknown" if value is None or pd.isna(value) else str(value)
+
+
+def _ieee_text(row, fields: list[str], template: str) -> str:
+    values = {}
+    for field in fields:
+        value = row.get(field)
+        if value is None or pd.isna(value):
+            values[field] = "unknown"
+        elif isinstance(value, float) and value.is_integer():
+            values[field] = str(int(value))
+        else:
+            values[field] = str(value)
+    return template.format(**values)
+
+
 class DatasetStore:
     """Persist parsed spreadsheet rows and their real model outputs."""
 
@@ -80,7 +97,7 @@ class DatasetStore:
                 )
             device = row.get("device")
             if is_missing(device):
-                new_device = row.get("is_new_device")
+                new_device = row.get("uid_new_device")
                 device = (
                     "New" if bool(new_device) else "Known"
                     if not is_missing(new_device) else None
@@ -94,17 +111,17 @@ class DatasetStore:
                     "row_number": row_number,
                     "transaction_id": str(row["transaction_id"]),
                     "transaction_timestamp": timestamp.isoformat(),
-                    "user_id": str(row["user_id"]),
-                    "device_id": str(row["device_id"]),
-                    "card_id": str(row["card_id"]),
+                    # IEEE-CIS has no customer/device/country identifiers, so the
+                    # existing NOT NULL columns hold the closest real fields.
+                    "user_id": _ieee_text(row, ["card1", "addr1"], "card{card1}_addr{addr1}"),
+                    "device_id": _ieee_value(row.get("DeviceInfo")),
+                    "card_id": _ieee_text(row, ["card1", "card2", "card4", "card6"], "{card1}-{card2}-{card4}-{card6}"),
                     "amount": float(row["amount"]),
-                    "billing_country": str(row["billing_country"]),
-                    "ip_country": str(row["ip_country"]),
-                    "ip_address": None if pd.isna(row.get("ip_address")) else str(row.get("ip_address", "")),
-                    "merchant_category": str(row["merchant_category"]),
-                    "uploaded_velocity_per_hour": optional_float(
-                        row.get("uploaded_velocity_per_hour")
-                    ),
+                    "billing_country": _ieee_value(row.get("addr2")),
+                    "ip_country": "unknown",
+                    "ip_address": None,
+                    "merchant_category": _ieee_value(row.get("ProductCD")),
+                    "uploaded_velocity_per_hour": None,
                     "velocity": velocity if velocity is not None else computed_velocity,
                     "ip_billing": None if is_missing(ip_billing) else str(ip_billing),
                     "device": None if is_missing(device) else str(device),

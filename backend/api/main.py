@@ -37,20 +37,24 @@ report_contexts: dict[str, dict] = {}
 
 
 class Transaction(BaseModel):
+    """One IEEE-CIS-style transaction.
+
+    Only the fields below are required. Any other IEEE-CIS column (card2-6, addr1,
+    P_emaildomain, C1-C14, D1-D15, M1-M9, V*, id_*, DeviceInfo, ...) may be sent and is
+    passed to the feature pipeline unchanged; missing ones are treated as unknown.
+    Provide ``timestamp`` or Kaggle's ``TransactionDT`` (seconds offset).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
     transaction_id: str
-    timestamp: datetime
-    user_id: str
-    device_id: str
-    card_id: str
+    timestamp: datetime | None = None
+    TransactionDT: float | None = Field(default=None, ge=0)
     amount: float = Field(ge=0)
-    billing_country: str
-    ip_country: str
-    merchant_category: str
-    uploaded_velocity_per_hour: float | None = Field(default=None, ge=0)
-    ip_address: str | None = None
-    # Optional upload/display parameters. They never replace the model's
-    # point-in-time feature calculations, but let labelled or pre-enriched CSV
-    # rows carry their reviewer-facing values through the API.
+    card1: float
+    # Optional display parameters. They never replace the model's point-in-time
+    # feature calculations, but let labelled or pre-enriched rows carry their
+    # reviewer-facing values through the API.
     velocity: float | None = Field(default=None, ge=0)
     ip_billing: str | None = None
     device: str | None = None
@@ -151,11 +155,20 @@ def _independent_batch(transactions: list[Transaction]) -> pd.DataFrame:
     payloads = []
     for transaction in transactions:
         payload = transaction.model_dump()
-        payload["timestamp"] = payload["timestamp"].isoformat()
+        if payload.get("timestamp") is not None:
+            payload["timestamp"] = payload["timestamp"].isoformat()
         payloads.append(payload)
     frame = pd.DataFrame(payloads)
-    frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True, errors="raise")
-    frame = frame.sort_values(["timestamp", "transaction_id"], kind="mergesort", ignore_index=True)
+    if "timestamp" in frame.columns and frame["timestamp"].notna().any():
+        frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True, errors="raise")
+    else:
+        frame = frame.drop(columns=["timestamp"], errors="ignore")
+    if "TransactionDT" in frame.columns and frame["TransactionDT"].isna().all():
+        frame = frame.drop(columns=["TransactionDT"])
+    if "timestamp" not in frame.columns and "TransactionDT" not in frame.columns:
+        raise ValueError("each transaction needs a timestamp or TransactionDT")
+    sort_key = "timestamp" if "timestamp" in frame.columns else "TransactionDT"
+    frame = frame.sort_values([sort_key, "transaction_id"], kind="mergesort", ignore_index=True)
     scored = FraudScorer().score_batch(frame)
     for row in scored.to_dict(orient="records"):
         report_contexts[str(row["transaction_id"])] = row
@@ -164,11 +177,11 @@ def _independent_batch(transactions: list[Transaction]) -> pd.DataFrame:
 
 def _score_results(scored: pd.DataFrame) -> list[dict[str, Any]]:
     display_columns = [
-        "transaction_id", "timestamp", "user_id", "device_id", "card_id", "amount",
-        "billing_country", "ip_country", "merchant_category", "uploaded_velocity_per_hour",
-        "ip_address", "card_txn_count_1h", "device_txn_count_1h", "card_txn_count_24h",
-        "device_txn_count_24h", "geo_mismatch", "is_new_device", "user_amount_zscore",
-        "amount_to_user_mean_ratio", "velocity", "ip_billing", "device", "amount_deviation",
+        "transaction_id", "timestamp", "TransactionDT", "amount", "ProductCD", "card1", "card4",
+        "card6", "addr1", "P_emaildomain", "R_emaildomain", "DeviceType", "DeviceInfo",
+        "card_txn_count_1h", "card_txn_count_24h", "uid_txn_count_prior", "uid_amount_zscore",
+        "amount_to_uid_mean_ratio", "uid_new_email", "uid_new_device", "email_mismatch",
+        "velocity", "ip_billing", "device", "amount_deviation",
         "hour", "score", "flagged", "blocked", "status", "actual", "reasons",
     ]
     available_columns = [column for column in display_columns if column in scored.columns]
@@ -256,7 +269,10 @@ async def razorpay_webhook(request: Request) -> dict[str, Any]:
 @app.post("/score", response_model=ScoreResponse, response_model_exclude_none=True)
 def score(transaction: Transaction, include_report: bool = False) -> dict:
     payload = transaction.model_dump()
-    payload["timestamp"] = payload["timestamp"].isoformat()
+    if payload.get("timestamp") is not None:
+        payload["timestamp"] = payload["timestamp"].isoformat()
+    else:
+        payload.pop("timestamp", None)
     try:
         return scorer.score_one(payload, include_report=include_report)
     except ValueError as exc:

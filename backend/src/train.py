@@ -1,4 +1,4 @@
-"""Regenerate synthetic data, tune temporally, lock policy, and evaluate once."""
+"""Train on the IEEE-CIS data: tune temporally, lock policy on validation, evaluate once."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from pathlib import Path
 import joblib
 from sklearn.isotonic import IsotonicRegression
 
-from backend.data.generate_synthetic import SEED, generate_transactions
 from backend.src.benchmark import (
     compare_probability_sets,
     fit_baselines,
@@ -17,8 +16,21 @@ from backend.src.benchmark import (
     write_benchmark_artifacts,
 )
 from backend.src.calibration import TemporalCalibratedClassifier
-from backend.src.evaluate import best_cost_threshold, sweep_thresholds, write_evaluation_artifacts
-from backend.src.features import MODEL_FEATURES, engineer_features, model_matrix
+from backend.src.evaluate import (
+    COST_FN,
+    COST_FP,
+    best_cost_threshold,
+    sweep_thresholds,
+    write_evaluation_artifacts,
+)
+from backend.src.features import (
+    MODEL_FEATURES,
+    FeatureState,
+    engineer_features,
+    fit_categories,
+    model_matrix,
+)
+from backend.src.ieee_data import load_ieee
 from backend.src.tune import make_xgboost, temporal_xgboost_search
 
 
@@ -28,20 +40,22 @@ def _split_before_timestamp(frame, fraction: float):
     return frame[frame["timestamp"] < cutoff], frame[frame["timestamp"] >= cutoff], cutoff
 
 
+SEED = 20260903
+
+
 def train_pipeline(
-    rows: int = 50_000,
+    rows: int | None = None,
     seed: int = SEED,
     root: Path = Path(__file__).resolve().parents[1],
 ) -> dict:
-    data_path = root / "data" / "transactions.csv"
     model_path = root / "models" / "fraud_detector.joblib"
     report_path = root / "reports"
-    data_path.parent.mkdir(parents=True, exist_ok=True)
     model_path.parent.mkdir(parents=True, exist_ok=True)
 
-    raw = generate_transactions(rows, seed)
-    raw.to_csv(data_path, index=False)
-    featured = engineer_features(raw)
+    raw = load_ieee(nrows=rows)
+    # Category vocabularies come from the training window only.
+    categories = fit_categories(raw.iloc[: int(len(raw) * 0.70)])
+    featured = engineer_features(raw, FeatureState(categories=categories))
     train, test, test_cutoff = _split_before_timestamp(featured, 0.70)
     search_fit, validation, validation_cutoff = _split_before_timestamp(train, 0.80)
     x_search_fit = model_matrix(search_fit)
@@ -74,7 +88,7 @@ def train_pipeline(
     calibration_base.fit(x_search_fit, y_search_fit)
     validation_raw = calibration_base.predict_proba(x_validation)[:, 1]
     validation_curve = sweep_thresholds(
-        y_validation, validation_raw, cost_fp=5.0, cost_fn=500.0
+        y_validation, validation_raw, cost_fp=COST_FP, cost_fn=COST_FN
     )
     validation_policy = best_cost_threshold(validation_curve)
     decision_threshold = float(validation_policy["threshold"])
@@ -93,13 +107,14 @@ def train_pipeline(
     calibrated_xgboost = TemporalCalibratedClassifier(tuned_xgboost, calibrator)
     xgboost_calibrated_probabilities = calibrated_xgboost.predict_proba(x_test)[:, 1]
 
-    baselines = fit_baselines(x_train, y_train, seed)
+    # Linear / forest baselines cannot take NaN; XGBoost handles missing natively.
+    baselines = fit_baselines(x_train.fillna(-1.0), y_train, seed)
     probability_sets = {
         "logistic_regression": predict_probabilities(
-            baselines["logistic_regression"], x_test, "logistic_regression"
+            baselines["logistic_regression"], x_test.fillna(-1.0), "logistic_regression"
         ),
         "random_forest": predict_probabilities(
-            baselines["random_forest"], x_test, "random_forest"
+            baselines["random_forest"], x_test.fillna(-1.0), "random_forest"
         ),
         "tuned_xgboost_uncalibrated": xgboost_raw_probabilities,
         "tuned_xgboost_calibrated": xgboost_calibrated_probabilities,
@@ -149,6 +164,8 @@ def train_pipeline(
         "explanation_model": tuned_xgboost,
         "model_name": production_model_name,
         "feature_names": MODEL_FEATURES,
+        "categories": categories,
+        "dataset": "IEEE-CIS Fraud Detection (Kaggle), train_transaction + train_identity",
         "threshold": decision_threshold,
         "threshold_selected_on": "validation",
         "cost_fp": summary["cost_fp"],
@@ -169,7 +186,7 @@ def train_pipeline(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rows", type=int, default=50_000)
+    parser.add_argument("--rows", type=int, default=None, help="limit rows (smoke tests only)")
     parser.add_argument("--seed", type=int, default=SEED)
     args = parser.parse_args()
     train_pipeline(rows=args.rows, seed=args.seed)

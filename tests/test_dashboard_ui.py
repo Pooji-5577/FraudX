@@ -382,8 +382,8 @@ def test_transaction_explorer_offers_a_csv_batch_tester(monkeypatch):
     assert any(button.label == "Run model" for button in app.button)
     assert any(button.label == "Download CSV template" for button in app.get("download_button"))
     assert any(
-        "transaction_id, timestamp, user_id, device_id, card_id, amount, billing_country, "
-        "ip_country, merchant_category" in caption.value
+        "IEEE-CIS Fraud Detection (Kaggle) format. Required columns: "
+        "TransactionID, TransactionDT, TransactionAmt, card1" in caption.value
         for caption in app.caption
     )
 
@@ -400,11 +400,11 @@ def test_selecting_a_new_csv_does_not_keep_the_previous_signal_importance(monkey
         scored["reasons"] = [["test reason"] for _ in range(len(scored))]
         importance = {
             "first.csv": {"Amount deviation": 90.0, "New device": 10.0},
-            "second.csv": {"Geography mismatch": 80.0, "Time of day": 20.0},
+            "second.csv": {"Email domain": 80.0, "Time of day": 20.0},
         }[filename]
         support = {
             "first.csv": {"Amount deviation": 80.0, "New device": 20.0},
-            "second.csv": {"Geography mismatch": 70.0, "Time of day": 30.0},
+            "second.csv": {"Email domain": 70.0, "Time of day": 30.0},
         }[filename]
         return {
             "dataset_id": filename,
@@ -444,9 +444,8 @@ def test_selecting_a_new_csv_does_not_keep_the_previous_signal_importance(monkey
         return app.run()
 
     first_csv = (
-        b"transaction_id,timestamp,user_id,device_id,card_id,amount,billing_country,"
-        b"ip_country,merchant_category\n"
-        b"txn-a,2026-01-15T09:30:00Z,user-a,device-a,card-a,100,IN,IN,grocery\n"
+        b"TransactionID,TransactionDT,TransactionAmt,card1,ProductCD\n"
+        b"txn-a,86400,100,13926,W\n"
     )
     select_csv("first.csv", first_csv)
     assert not any(
@@ -465,7 +464,7 @@ def test_selecting_a_new_csv_does_not_keep_the_previous_signal_importance(monkey
     assert any("Contributed in 80.0%" in markdown.value for markdown in app.markdown)
     assert any("first.csv" in caption.value for caption in app.caption)
 
-    second_csv = first_csv.replace(b"txn-a", b"txn-b").replace(b"100,IN,IN", b"9999,IN,US")
+    second_csv = first_csv.replace(b"txn-a", b"txn-b").replace(b",100,", b",9999,")
     select_csv("second.csv", second_csv)
 
     assert any(

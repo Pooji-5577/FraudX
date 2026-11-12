@@ -61,19 +61,50 @@ class AzureOpenAIConfig:
         return cls(**values, api_version=os.getenv("AZURE_OPENAI_API_VERSION", "v1").strip() or "v1")
 
 
+def _isna(value) -> bool:
+    try:
+        return value is None or bool(value != value)  # NaN != NaN
+    except (TypeError, ValueError):
+        return False
+
+
 def evidence_from_features(transaction: dict) -> list[dict]:
-    """Build immutable evidence directly from the exact scored feature row."""
+    """Build immutable evidence directly from the exact scored IEEE-CIS feature row.
+
+    ``customer profile`` means the pseudo-customer key built from card attributes,
+    billing zip and estimated account start day; it is a heuristic, not a verified identity.
+    """
     amount = float(transaction["amount"])
-    mean = float(transaction["user_amount_mean"])
-    std = float(transaction["user_amount_std"])
-    zscore = float(transaction["user_amount_zscore"])
+    prior_count = int(transaction["uid_txn_count_prior"])
+    mean = transaction.get("uid_amount_mean")
+    std = transaction.get("uid_amount_std")
+    zscore = float(transaction["uid_amount_zscore"])
     card_1h = int(transaction["card_txn_count_1h"])
     card_24h = int(transaction["card_txn_count_24h"])
-    device_1h = int(transaction["device_txn_count_1h"])
-    device_24h = int(transaction["device_txn_count_24h"])
-    mismatch = bool(transaction["geo_mismatch"])
-    is_new = bool(transaction["is_new_device"])
-    seconds_since = float(transaction["seconds_since_user_last_txn"])
+    profile_24h = int(transaction["uid_txn_count_24h"])
+    new_email = bool(transaction["uid_new_email"])
+    new_device = bool(transaction["uid_new_device"])
+    new_product = bool(transaction["uid_new_product"])
+    email_mismatch = bool(transaction["email_mismatch"])
+    seconds_since = float(transaction["seconds_since_uid_last_txn"])
+    email = transaction.get("P_emaildomain")
+    device = transaction.get("DeviceInfo")
+
+    if prior_count == 0 or _isna(mean):
+        amount_detail = (
+            f"Transaction amount {amount:.2f}; no earlier transactions were found for this customer profile."
+        )
+        amount_values = {"amount": amount, "prior_transactions": prior_count}
+    else:
+        std_value = 0.0 if _isna(std) else float(std)
+        amount_detail = (
+            f"Transaction amount {amount:.2f}; prior profile mean {float(mean):.2f}; "
+            f"prior standard deviation {std_value:.2f}; deviation z-score {zscore:.2f}."
+        )
+        amount_values = {
+            "amount": amount, "prior_mean": float(mean), "prior_std": std_value,
+            "zscore": zscore, "prior_transactions": prior_count,
+        }
 
     return [
         {
@@ -82,41 +113,39 @@ def evidence_from_features(transaction: dict) -> list[dict]:
             "values": {"count_1h": card_1h, "count_24h": card_24h},
         },
         {
-            "signal": "device_velocity",
-            "detail": f"{device_1h} earlier device transactions in 1 hour; {device_24h} in 24 hours.",
-            "values": {"count_1h": device_1h, "count_24h": device_24h},
-        },
-        {
-            "signal": "geography",
-            "detail": (
-                f"Billing country {transaction['billing_country']} and IP country {transaction['ip_country']} "
-                f"{'do not match' if mismatch else 'match'}."
-            ),
-            "values": {
-                "billing_country": str(transaction["billing_country"]),
-                "ip_country": str(transaction["ip_country"]),
-                "mismatch": mismatch,
-            },
+            "signal": "profile_velocity",
+            "detail": f"{profile_24h} earlier transactions for this customer profile in 24 hours.",
+            "values": {"count_24h": profile_24h, "prior_total": prior_count},
         },
         {
             "signal": "amount_deviation",
+            "detail": amount_detail,
+            "values": amount_values,
+        },
+        {
+            "signal": "email_domain",
             "detail": (
-                f"Transaction amount {amount:.2f}; prior customer mean {mean:.2f}; "
-                f"prior standard deviation {std:.2f}; deviation z-score {zscore:.2f}."
+                f"Purchaser email domain {email if not _isna(email) else 'unknown'} "
+                f"{'is new' if new_email else 'is not new'} for this customer profile; "
+                f"purchaser and recipient domains {'differ' if email_mismatch else 'do not differ or are unknown'}."
             ),
-            "values": {"amount": amount, "prior_mean": mean, "prior_std": std, "zscore": zscore},
+            "values": {"new_email": new_email, "email_mismatch": email_mismatch},
         },
         {
             "signal": "device_history",
-            "detail": f"Device was {'not previously seen' if is_new else 'previously seen'} for this customer.",
-            "values": {"is_new_device": is_new},
+            "detail": (
+                f"Device {device if not _isna(device) else 'unknown'} "
+                f"{'was not previously seen' if new_device else 'was previously seen or is unknown'} "
+                "for this customer profile."
+            ),
+            "values": {"new_device": new_device, "new_product": new_product},
         },
         {
             "signal": "transaction_recency",
             "detail": (
-                "No earlier customer transaction was available."
+                "No earlier transaction was available for this customer profile."
                 if seconds_since < 0
-                else f"Previous customer transaction was {seconds_since:.0f} seconds earlier."
+                else f"Previous profile transaction was {seconds_since:.0f} seconds earlier."
             ),
             "values": {"seconds_since_previous": seconds_since},
         },
@@ -240,8 +269,8 @@ def transaction_chat_context(
     fields = {
         name: transaction.get(name)
         for name in (
-            "transaction_id", "timestamp", "user_id", "device_id", "card_id", "amount",
-            "billing_country", "ip_country", "merchant_category",
+            "transaction_id", "timestamp", "amount", "ProductCD", "card1", "card4", "card6",
+            "addr1", "P_emaildomain", "R_emaildomain", "DeviceType", "DeviceInfo",
         )
     }
     return {

@@ -25,14 +25,14 @@ def test_group_and_normalize_sums_to_one_hundred_percent():
 
 def test_group_and_normalize_weighs_groups_by_their_features_shap_mass():
     mean_abs = pd.Series({feature: 0.0 for feature in MODEL_FEATURES})
-    mean_abs["is_new_device"] = 1.0
-    mean_abs["geo_mismatch"] = 3.0
+    mean_abs["uid_new_device"] = 1.0
+    mean_abs["card_txn_count_1h"] = 3.0
 
     percentages = group_and_normalize(mean_abs)
 
-    assert percentages["New device"] == pytest.approx(25.0)
-    assert percentages["Geography mismatch"] == pytest.approx(75.0)
-    assert percentages["Transaction velocity"] == 0.0
+    assert percentages["New identity signals"] == pytest.approx(25.0)
+    assert percentages["Transaction velocity"] == pytest.approx(75.0)
+    assert percentages["Amount deviation"] == 0.0
 
 
 def test_group_and_normalize_handles_all_zero_shap_without_dividing_by_zero():
@@ -46,13 +46,13 @@ def test_group_and_normalize_handles_all_zero_shap_without_dividing_by_zero():
 def test_compute_featured_importance_details_reports_rows_with_model_contributions(monkeypatch):
     featured = pd.DataFrame({feature: [0.0, 0.0, 0.0] for feature in MODEL_FEATURES})
     contributions = np.zeros((3, len(MODEL_FEATURES)))
-    contributions[0, MODEL_FEATURES.index("geo_mismatch")] = 1.0
-    contributions[1, MODEL_FEATURES.index("geo_mismatch")] = 2.0
-    contributions[1, MODEL_FEATURES.index("is_new_device")] = 1.0
+    contributions[0, MODEL_FEATURES.index("card_txn_count_1h")] = 1.0
+    contributions[1, MODEL_FEATURES.index("card_txn_count_1h")] = 2.0
+    contributions[1, MODEL_FEATURES.index("uid_new_device")] = 1.0
     monkeypatch.setattr(global_importance, "shap_contributions", lambda _model, _matrix: contributions)
 
     details = global_importance.compute_featured_importance_details(featured, object())
 
-    assert details["signal_support_percent"]["Geography mismatch"] == pytest.approx(66.7)
-    assert details["signal_support_percent"]["New device"] == pytest.approx(33.3)
+    assert details["signal_support_percent"]["Transaction velocity"] == pytest.approx(66.7)
+    assert details["signal_support_percent"]["New identity signals"] == pytest.approx(33.3)
     assert details["signal_support_percent"]["Amount deviation"] == 0.0

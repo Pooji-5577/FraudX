@@ -1,8 +1,8 @@
 """Real, held-out global feature importance for the dashboard's signal panel.
 
 Computes mean(|SHAP value|) per model feature on the same untouched test
-window reported in backend/reports/metrics/evaluation.json, then groups the 21 model
-features into the six signal categories the dashboard names, so the panel
+window reported in backend/reports/metrics/evaluation.json, then groups the model
+features into the signal categories the dashboard names, so the panel
 shows a measured statistic instead of an illustrative guess.
 """
 
@@ -16,23 +16,55 @@ import numpy as np
 import pandas as pd
 
 from backend.src.explain import shap_contributions
-from backend.src.features import MODEL_FEATURES, engineer_features, model_matrix
+from backend.src.features import (
+    C_FEATURES,
+    D_FEATURES,
+    MODEL_FEATURES,
+    V_FEATURES,
+    FeatureState,
+    engineer_features,
+    model_matrix,
+)
+from backend.src.ieee_data import load_ieee
 
-SIGNAL_GROUPS: dict[str, list[str]] = {
-    "Transaction velocity": [
-        "card_txn_count_1h", "card_txn_count_24h",
-        "device_txn_count_1h", "device_txn_count_24h",
-        "card_velocity_1h_log", "device_velocity_1h_log",
-    ],
-    "Geography mismatch": ["geo_mismatch", "geo_new_device", "geo_amount_ratio"],
-    "New device": ["is_new_device", "new_device_amount_ratio"],
-    "Amount deviation": [
-        "amount", "amount_log", "user_amount_zscore", "user_amount_mean", "user_amount_std",
-        "amount_to_user_mean_ratio",
-    ],
-    "Time of day": ["hour_sin", "hour_cos"],
-    "Transaction recency": ["seconds_since_user_last_txn", "rapid_repeat"],
-}
+def _build_signal_groups() -> dict[str, list[str]]:
+    categorical_codes = lambda names: [f"{n}_code" for n in names]  # noqa: E731
+    groups: dict[str, list[str]] = {
+        "Transaction velocity": [
+            "card_txn_count_1h", "card_txn_count_24h", "uid_txn_count_24h", "uid_txn_count_prior",
+        ],
+        "Amount deviation": [
+            "amount", "amount_log", "amount_cents", "uid_amount_mean", "uid_amount_std",
+            "uid_amount_zscore", "amount_to_uid_mean_ratio",
+        ],
+        "New identity signals": [
+            "uid_new_email", "uid_new_device", "uid_new_product", "email_mismatch",
+        ],
+        "Time of day": ["hour_sin", "hour_cos", "weekday"],
+        "Transaction recency": ["seconds_since_uid_last_txn", "rapid_repeat"],
+        "Card & billing profile": [
+            "card1", "card2", "card3", "card5", "addr1", "addr2", "dist1", "dist2",
+            *categorical_codes(["ProductCD", "card4", "card6"]),
+        ],
+        "Email domain": categorical_codes(["P_emaildomain", "R_emaildomain"]),
+        "Device & browser identity": [
+            *[f"id_{i:02d}" for i in range(1, 12)],
+            "id_13", "id_14", "id_17", "id_18", "id_19", "id_20", "id_21", "id_22",
+            "id_24", "id_25", "id_26", "id_32",
+            *categorical_codes([
+                "DeviceType", "DeviceInfo", "id_12", "id_15", "id_16", "id_23", "id_27", "id_28",
+                "id_29", "id_30", "id_31", "id_33", "id_34", "id_35", "id_36", "id_37", "id_38",
+            ]),
+        ],
+        "Vesta count features (C)": list(C_FEATURES),
+        "Vesta time-delta features (D)": list(D_FEATURES),
+        "Vesta match flags (M)": categorical_codes([f"M{i}" for i in range(1, 10)]),
+        "Vesta engineered features (V)": list(V_FEATURES),
+    }
+    return groups
+
+
+SIGNAL_GROUPS: dict[str, list[str]] = _build_signal_groups()
 
 
 def _assert_groups_partition_features() -> None:
@@ -91,15 +123,17 @@ def compute_global_importance(
     _assert_groups_partition_features()
 
     artifact = joblib.load(root / "models" / "fraud_detector.joblib")
-    raw = pd.read_csv(root / "data" / "transactions.csv")
-    featured = engineer_features(raw)
+    raw = load_ieee(root / "data" / "ieee")
+    featured = engineer_features(raw, FeatureState(categories=artifact["categories"]))
     test_started = pd.Timestamp(artifact["test_started"])
     test = featured[featured["timestamp"] >= test_started]
-    matrix = model_matrix(test)
+    # SHAP over ~177k rows x deep trees is slow; every 9th row spans the whole window.
+    test = test.iloc[::9]
 
     return {
         "held_out_test_start": str(test_started),
         "held_out_rows": int(len(test)),
+        "sampling": "every 9th row of the held-out window",
         "method": (
             "mean(|SHAP value|) per model feature over the held-out test set, "
             "grouped into dashboard signal names and normalized to sum to 100%"

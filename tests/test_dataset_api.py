@@ -11,13 +11,10 @@ def _transactions():
         {
             "transaction_id": f"uploaded-{index}",
             "timestamp": f"2026-08-01T10:{index:02d}:00Z",
-            "user_id": "uploaded-user",
-            "device_id": "uploaded-device",
-            "card_id": "uploaded-card",
             "amount": 100.0 + index,
-            "billing_country": "IN",
-            "ip_country": "IN",
-            "merchant_category": "grocery",
+            "card1": 4321,
+            "ProductCD": "W",
+            "P_emaildomain": "gmail.com",
         }
         for index in range(3)
     ]
@@ -52,9 +49,9 @@ def test_batch_results_include_reviewer_parameters_from_backend(monkeypatch):
     assert row["transaction_id"] == "uploaded-0"
     assert row["amount"] == 100.0
     assert row["hour"] == 10
-    assert row["ip_billing"] == "Match"
-    assert row["amount_deviation"] == 0.0
-    assert row["device"] == "New"
+    assert row["ip_billing"] == "Not available"  # IEEE-CIS has no IP geolocation to compare
+    assert row["amount_deviation"] == 0.0  # no prior history for this customer profile
+    assert row["device"] == "Unknown"  # DeviceInfo was not provided
     assert row["actual"] == "Legitimate"
     assert row["status"] in {"Flagged", "Not flagged"}
 
@@ -90,7 +87,7 @@ def test_dataset_score_endpoint_runs_model_and_persists_results(monkeypatch):
     assert body["decision_threshold"] == main_module.scorer.threshold
 
 
-def test_dataset_signal_importance_tracks_uploaded_model_inputs(monkeypatch):
+def test_dataset_signal_importance_changes_with_uploaded_model_inputs(monkeypatch):
     class FakeDatasetStore:
         def save_scored_dataset(self, _filename, _scored):
             return "dataset-test"
@@ -108,8 +105,8 @@ def test_dataset_signal_importance_tracks_uploaded_model_inputs(monkeypatch):
         json={
             "filename": "mismatching.csv",
             "transactions": [
-                {**transaction, "ip_country": "US"}
-                for transaction in _transactions()
+                {**transaction, "amount": amount, "C1": 40.0, "C14": 30.0}
+                for transaction, amount in zip(_transactions(), [100.0, 100.0, 9000.0])
             ],
         },
     )
@@ -118,7 +115,7 @@ def test_dataset_signal_importance_tracks_uploaded_model_inputs(monkeypatch):
     matching_importance = matching.json()["signal_importance_percent"]
     mismatching_importance = mismatching.json()["signal_importance_percent"]
     assert matching_importance != mismatching_importance
-    assert mismatching_importance["Geography mismatch"] > matching_importance["Geography mismatch"]
+    assert abs(sum(mismatching_importance.values()) - 100.0) < 0.2
 
 
 def test_dataset_score_returns_model_results_when_supabase_storage_is_unavailable(monkeypatch):
@@ -170,3 +167,37 @@ def test_preview_chat_endpoint_works_without_azure_configuration(monkeypatch):
     assert response.status_code == 200
     assert response.json()["status"] == "generated"
     assert response.json()["provider"] == "grounded-rules"
+
+
+def test_unknown_ieee_columns_are_accepted_and_passed_to_the_model(monkeypatch):
+    monkeypatch.setattr(main_module, "scorer", FraudScorer())
+    rows = [{**t, "card2": 321.0, "addr1": 299.0, "DeviceInfo": "SM-A", "V258": 1.0} for t in _transactions()]
+
+    response = TestClient(app).post("/score/batch", json=rows)
+
+    assert response.status_code == 200
+    assert response.json()[0]["device"] in {"New", "Known", "Unknown"}
+
+
+def test_batch_without_a_time_column_is_rejected(monkeypatch):
+    monkeypatch.setattr(main_module, "scorer", FraudScorer())
+    rows = [{k: v for k, v in t.items() if k != "timestamp"} for t in _transactions()]
+
+    response = TestClient(app).post("/score/batch", json=rows)
+
+    assert response.status_code == 422
+
+
+def test_transaction_dt_seconds_can_replace_timestamp(monkeypatch):
+    monkeypatch.setattr(main_module, "scorer", FraudScorer())
+    rows = [
+        {"transaction_id": f"dt-{i}", "TransactionDT": 90_000 + 600 * i, "amount": 50.0 + i, "card1": 777}
+        for i in range(3)
+    ]
+
+    response = TestClient(app).post("/score/batch", json=rows)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [r["transaction_id"] for r in body] == ["dt-0", "dt-1", "dt-2"]
+    assert body[0]["hour"] == 1  # 90,000 s after 2017-11-30 00:00 UTC = 2017-12-01 01:00

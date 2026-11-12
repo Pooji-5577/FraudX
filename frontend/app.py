@@ -1166,7 +1166,7 @@ def render_model_transparency_section(transactions: pd.DataFrame) -> None:
     with left:
         cost_fp = st.slider("False-positive cost ($)", 1, 200, 5)
     with right:
-        cost_fn = st.slider("False-negative cost ($)", 10, 2000, 500, 10)
+        cost_fn = st.slider("False-negative cost ($)", 10, 2000, 100, 10)
     priced = cost_curve_for_ratio(curve, cost_fp, cost_fn)
     cheapest = cheapest_threshold_row(priced)
     p1, p2, p3, p4 = st.columns(4)
@@ -2015,24 +2015,25 @@ def render_transaction_investigation(transactions: pd.DataFrame, *, is_mock: boo
             _render_investigation_notes_panel(payment_id, notes)
             _render_case_status_bar(row, case)
 
-CSV_TESTER_REQUIRED_COLUMNS = [
-    "transaction_id", "timestamp", "user_id", "device_id", "card_id",
-    "amount", "billing_country", "ip_country", "merchant_category",
-]
+CSV_TESTER_REQUIRED_COLUMNS = ["TransactionID", "TransactionDT", "TransactionAmt", "card1"]
 
 
 def _render_csv_batch_tester() -> None:
     """Score an analyst-supplied CSV with the real trained model, independent of the demo data above."""
+    # Kaggle IEEE-CIS format. Only these four are required; every additional IEEE-CIS
+    # column (card2-6, addr1, P_emaildomain, C1-C14, D1-D15, M1-M9, V*, id_*, DeviceInfo...)
+    # improves accuracy when present.
     template = pd.DataFrame([{
-        "transaction_id": "txn_0001",
-        "timestamp": "2026-01-15T09:30:00Z",
-        "user_id": "user_123",
-        "device_id": "device_abc",
-        "card_id": "card_xyz",
-        "amount": 4999.00,
-        "billing_country": "IN",
-        "ip_country": "IN",
-        "merchant_category": "electronics",
+        "TransactionID": 3_000_001,
+        "TransactionDT": 15_811_131,
+        "TransactionAmt": 49.99,
+        "ProductCD": "W",
+        "card1": 13926,
+        "card2": 327.0,
+        "card4": "visa",
+        "card6": "debit",
+        "addr1": 315.0,
+        "P_emaildomain": "gmail.com",
     }])
     with st.container(border=True):
         st.markdown('<span class="csv-tester-anchor"></span>', unsafe_allow_html=True)
@@ -2057,8 +2058,10 @@ def _render_csv_batch_tester() -> None:
             mime="text/csv", key="csv_tester_template", use_container_width=True,
         )
         st.caption(
-            "Auto-detects uploaded CSV columns. Model fields: "
+            "Uses the IEEE-CIS Fraud Detection (Kaggle) format. Required columns: "
             + ", ".join(CSV_TESTER_REQUIRED_COLUMNS)
+            + ". Any other IEEE-CIS columns present (card2-6, addr1, email domains, C/D/M/V, id_*, "
+            "DeviceInfo) are used automatically; missing ones are treated as unknown."
         )
         if uploaded is None:
             if run_clicked:
@@ -2147,7 +2150,7 @@ def _render_csv_batch_tester() -> None:
                     return scored[column]
                 return pd.Series([default] * len(scored), index=scored.index)
 
-            currency = result_series("currency", "INR").fillna("INR").astype(str).str.upper()
+            currency = result_series("currency", "USD").fillna("USD").astype(str).str.upper()
             amount = pd.to_numeric(result_series("amount"), errors="coerce")
             velocity = pd.to_numeric(result_series("velocity"), errors="coerce")
             if velocity.isna().all():

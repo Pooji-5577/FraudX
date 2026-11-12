@@ -11,6 +11,9 @@ import pandas as pd
 import requests
 from urllib.parse import quote
 
+from backend.src.features import CATEGORICAL, NUMERIC_NATIVE, V_FEATURES
+from backend.src.ieee_data import dt_to_timestamp
+
 
 class ScoringAPIError(RuntimeError):
     """A safe, user-displayable scoring service failure."""
@@ -18,28 +21,25 @@ class ScoringAPIError(RuntimeError):
 
 _FORMULA_TRIGGER_CHARS = ("=", "+", "-", "@", "\t", "\r")
 
+# The model consumes the IEEE-CIS Fraud Detection (Kaggle) schema. Friendly aliases are
+# accepted only for the handful of fields that have an obvious equivalent.
 _UPLOAD_COLUMN_ALIASES = {
-    "transaction_id": {"transaction_id", "transaction", "transactionid", "txn", "txn_id", "txnid", "payment_id", "paymentid"},
-    "timestamp": {"timestamp", "transaction_time", "transactiontime", "created_at", "createdat", "date_time", "datetime", "time"},
-    "user_id": {"user_id", "userid", "user", "customer_id", "customerid", "customer"},
-    "device_id": {"device_id", "deviceid", "device", "device_name", "devicename"},
-    "card_id": {"card_id", "cardid", "card", "card_number", "cardnumber", "payment_instrument", "paymentinstrument"},
-    "amount": {"amount", "transaction_amount", "transactionamount", "value", "payment_amount", "paymentamount"},
-    "billing_country": {"billing_country", "billingcountry", "billing_country_code", "billingcountrycode", "country"},
-    "ip_country": {"ip_country", "ipcountry", "ip_country_code", "ipcountrycode", "location_country", "locationcountry"},
-    "merchant_category": {"merchant_category", "merchantcategory", "merchant_category_code", "merchantcategorycode", "mcc", "method", "payment_method", "paymentmethod"},
+    "transaction_id": {"transaction_id", "transactionid", "transaction", "txn", "txn_id", "txnid", "payment_id", "paymentid"},
+    "timestamp": {"timestamp", "transaction_time", "transactiontime", "created_at", "createdat", "date_time", "datetime"},
+    "TransactionDT": {"transactiondt"},
+    "amount": {"amount", "transactionamt", "transaction_amount", "transactionamount", "payment_amount", "paymentamount"},
     "uploaded_velocity_per_hour": {
         "velocity", "velocity_per_hour", "velocityperhour", "txn_velocity", "transaction_velocity",
         "velocity_hr", "velocity_h", "transactions_per_hour",
     },
-    "ip_address": {"ip_address", "ipaddress", "ip", "client_ip", "clientip"},
-    "ip_billing": {
-        "ip_billing", "ipbilling", "ip_billing_status", "ipbillingstatus", "geography", "geo_status",
-        "geo_mismatch", "ip_billing_mismatch",
-    },
     "amount_deviation": {"amount_deviation", "amountdeviation", "amount_dev", "amt_dev", "amtdeviation", "amount_delta", "amount_zscore"},
     "hour": {"hour", "transaction_hour", "transactionhour", "txn_hour", "hour_utc"},
-    "actual": {"actual", "actual_label", "label", "is_fraud", "fraud", "fraud_label", "ground_truth", "groundtruth"},
+    "actual": {"actual", "actual_label", "label", "is_fraud", "isfraud", "fraud", "fraud_label", "ground_truth", "groundtruth"},
+}
+# Columns passed to the model unchanged (matched case-insensitively; ``id-01`` == ``id_01``).
+_MODEL_INPUT_COLUMNS = {
+    _col.casefold(): _col
+    for _col in [*NUMERIC_NATIVE, *V_FEATURES, *CATEGORICAL]
 }
 
 
@@ -154,19 +154,22 @@ def _ip_country_from_address(value: object, billing_country: object) -> str:
 
 
 def normalize_uploaded_transactions(frame: pd.DataFrame) -> dict:
-    """Map common CSV headers and fill absent model inputs deterministically.
+    """Map an IEEE-CIS-format CSV onto the scoring API's input contract.
 
-    The fraud model has a fixed input contract. Uploads may use friendlier labels,
-    so this boundary recognizes aliases and supplies conservative placeholders for
-    fields the source does not contain. The returned metadata lets the UI disclose
-    every mapping and inference instead of silently pretending the source was complete.
+    Required: an amount (``TransactionAmt``), ``card1`` and a time (``TransactionDT`` seconds
+    or a ``timestamp``). ``TransactionID`` is inferred from the row number if absent. Every
+    other IEEE-CIS model column that is present (card2-6, addr1, emails, C/D/M/V, id_*,
+    DeviceInfo, ...) is passed through; absent ones are treated as unknown by the model, so
+    accuracy drops the fewer of them a file contains. The returned metadata lets the UI
+    disclose every mapping, inference and ignored column.
     """
     if frame.empty:
         raise ValueError("The uploaded CSV has no rows to score.")
 
-    source_by_normalized = {
-        _normalized_upload_header(column): column for column in frame.columns
-    }
+    def canonical(column: object) -> str:
+        return _normalized_upload_header(column)
+
+    source_by_normalized = {canonical(column): column for column in frame.columns}
     selected: dict[str, object] = {}
     mapped: dict[str, str] = {}
     for target, aliases in _UPLOAD_COLUMN_ALIASES.items():
@@ -177,6 +180,18 @@ def normalize_uploaded_transactions(frame: pd.DataFrame) -> dict:
         if source is not None:
             selected[target] = source
             mapped[str(source)] = target
+    model_sources: dict[str, object] = {}
+    for normalized, source in source_by_normalized.items():
+        if normalized in _MODEL_INPUT_COLUMNS:
+            model_sources[_MODEL_INPUT_COLUMNS[normalized]] = source
+            mapped[str(source)] = _MODEL_INPUT_COLUMNS[normalized]
+
+    if "amount" not in selected:
+        raise ValueError("The CSV needs an amount column (TransactionAmt or amount).")
+    if "card1" not in model_sources:
+        raise ValueError("The CSV needs a card1 column; the model cannot score without it.")
+    if "timestamp" not in selected and "TransactionDT" not in selected:
+        raise ValueError("The CSV needs a TransactionDT (seconds) or timestamp column.")
 
     row_numbers = pd.Series(range(1, len(frame) + 1), index=frame.index)
     output = pd.DataFrame(index=frame.index)
@@ -190,128 +205,41 @@ def normalize_uploaded_transactions(frame: pd.DataFrame) -> dict:
 
     if "timestamp" in selected:
         output["timestamp"] = pd.to_datetime(frame[selected["timestamp"]], utc=True, errors="raise")
-    elif "hour" in selected:
-        parsed_hours = frame[selected["hour"]].map(_parse_hour)
-        output["timestamp"] = pd.Timestamp("2000-01-01", tz="UTC") + pd.to_timedelta(
-            parsed_hours.fillna(0), unit="h"
-        ) + pd.to_timedelta(row_numbers - 1, unit="s")
-        inferred.append("timestamp")
-    else:
-        output["timestamp"] = pd.Timestamp("2000-01-01", tz="UTC") + pd.to_timedelta(
-            row_numbers - 1, unit="s"
-        )
-        inferred.append("timestamp")
+    if "TransactionDT" in selected:
+        output["TransactionDT"] = pd.to_numeric(frame[selected["TransactionDT"]], errors="raise")
+        if "timestamp" not in output.columns:
+            # Kaggle's TransactionDT is a seconds offset; convert it for ordering and display.
+            output["timestamp"] = dt_to_timestamp(output["TransactionDT"])
+            inferred.append("timestamp (from TransactionDT, reference 2017-11-30)")
 
-    currency = pd.Series("INR", index=frame.index, dtype="object")
-    if "amount" in selected:
-        raw_amount = frame[selected["amount"]]
-        detected_currency = raw_amount.astype(str).str.extract(r"\b([A-Za-z]{3})\b", expand=False)
-        currency = detected_currency.str.upper().fillna("INR")
-        cleaned_amount = raw_amount.astype(str).str.replace(",", "", regex=False).str.replace(
-            r"[^0-9.\-]", "", regex=True
-        )
-        output["amount"] = pd.to_numeric(cleaned_amount, errors="raise")
-    else:
-        output["amount"] = 0.0
-        inferred.append("amount")
+    raw_amount = frame[selected["amount"]]
+    cleaned_amount = raw_amount.astype(str).str.replace(",", "", regex=False).str.replace(
+        r"[^0-9.\-]", "", regex=True
+    )
+    output["amount"] = pd.to_numeric(cleaned_amount, errors="raise")
+    # Vesta does not state the currency; amounts are treated as USD for display only.
+    output["currency"] = "USD"
 
-    if "user_id" in selected:
-        output["user_id"] = frame[selected["user_id"]].astype(str).str.strip()
-    else:
-        output["user_id"] = row_numbers.map(lambda value: f"inferred-user-{value:06d}")
-        inferred.append("user_id")
-
-    if "merchant_category" in selected:
-        output["merchant_category"] = frame[selected["merchant_category"]].astype(str).str.strip()
-    else:
-        output["merchant_category"] = "unknown"
-        inferred.append("merchant_category")
-
-    if "device_id" in selected:
-        output["device_id"] = frame[selected["device_id"]].astype(str).str.strip()
-    else:
-        output["device_id"] = "inferred-device-" + output["user_id"]
-        inferred.append("device_id")
-
-    if "card_id" in selected:
-        output["card_id"] = frame[selected["card_id"]].astype(str).str.strip()
-    else:
-        output["card_id"] = (
-            "inferred-card-" + output["user_id"] + "-" + output["merchant_category"]
-        )
-        inferred.append("card_id")
-
-    if "billing_country" in selected:
-        output["billing_country"] = frame[selected["billing_country"]].astype(str).str.strip().str.upper()
-    else:
-        output["billing_country"] = "UNKNOWN"
-        inferred.append("billing_country")
-
-    if "ip_country" in selected:
-        output["ip_country"] = frame[selected["ip_country"]].astype(str).str.strip().str.upper()
-    elif "ip_address" in selected:
-        output["ip_country"] = [
-            _ip_country_from_address(ip_address, billing_country)
-            for ip_address, billing_country in zip(
-                frame[selected["ip_address"]], output["billing_country"], strict=True
-            )
-        ]
-        mapped[str(selected["ip_address"])] = "ip_country"
-    elif "ip_billing" in selected:
-        ip_billing = frame[selected["ip_billing"]].map(_normalize_ip_billing)
-        output["ip_country"] = [
-            billing
-            if _ip_billing_mismatch(value) is not True
-            else "EXTERNAL"
-            for value, billing in zip(ip_billing, output["billing_country"], strict=True)
-        ]
-    else:
-        output["ip_country"] = output["billing_country"]
-        inferred.append("ip_country")
-
-    required_order = [
-        "transaction_id", "timestamp", "user_id", "device_id", "card_id", "amount",
-        "billing_country", "ip_country", "merchant_category",
-    ]
-    output["currency"] = currency
+    model_columns = pd.DataFrame({column: frame[source] for column, source in model_sources.items()})
+    output = pd.concat([output, model_columns], axis=1)
     if "uploaded_velocity_per_hour" in selected:
-        output["uploaded_velocity_per_hour"] = frame[selected["uploaded_velocity_per_hour"]].map(
-            _parse_velocity_per_hour
-        )
-    if "ip_address" in selected:
-        output["ip_address"] = frame[selected["ip_address"]].astype(str).str.strip()
-    if "ip_billing" in selected:
-        output["ip_billing"] = frame[selected["ip_billing"]].map(_normalize_ip_billing)
-    if "device_id" in selected:
-        device_values = frame[selected["device_id"]].astype(str).str.strip()
-        device_statuses = device_values.map(
-            lambda value: (
-                "New" if value.casefold() in {"new", "new device", "first seen"}
-                else "Known" if value.casefold() in {"known", "known device", "existing"}
-                else None
-            )
-        )
-        # A source column containing New/Known is a display signal, not a
-        # device identifier. Preserve it separately while retaining the
-        # existing device_id mapping for model compatibility.
-        if device_statuses.notna().all():
-            output["device"] = device_statuses
+        output["velocity"] = frame[selected["uploaded_velocity_per_hour"]].map(_parse_velocity_per_hour)
     if "amount_deviation" in selected:
         output["amount_deviation"] = frame[selected["amount_deviation"]].map(_parse_optional_number)
     if "hour" in selected:
         output["hour"] = frame[selected["hour"]].map(_parse_hour)
     if "actual" in selected:
         output["actual"] = frame[selected["actual"]].map(_normalize_actual)
-    optional_order = [
-        column for column in (
-            "currency", "uploaded_velocity_per_hour", "ip_address", "ip_billing", "device",
-            "amount_deviation", "hour", "actual",
-        )
-        if column in output.columns
-    ]
-    ignored = [str(column) for column in frame.columns if str(column) not in mapped]
+
+    used = set(mapped)
+    ignored = [str(column) for column in frame.columns if str(column) not in used]
+    missing_model_inputs = sorted(
+        column for column in [*NUMERIC_NATIVE, *CATEGORICAL] if column not in model_sources
+    )
+    if missing_model_inputs:
+        inferred.append(f"{len(missing_model_inputs)} optional model inputs absent (treated as unknown)")
     return {
-        "transactions": output.loc[:, [*required_order, *optional_order]].reset_index(drop=True),
+        "transactions": output.reset_index(drop=True),
         "mapped": mapped,
         "inferred": inferred,
         "ignored": ignored,
@@ -324,7 +252,7 @@ def uploaded_scores_to_dashboard_transactions(
     review_threshold: float = .23,
 ) -> pd.DataFrame:
     """Adapt a scored upload to the transaction explorer's display contract."""
-    required = {"transaction_id", "timestamp", "user_id", "amount", "score", "flagged"}
+    required = {"transaction_id", "timestamp", "amount", "score", "flagged"}
     missing = required - set(scored.columns)
     if missing:
         raise ValueError(f"scored upload is missing: {', '.join(sorted(missing))}")
@@ -332,15 +260,15 @@ def uploaded_scores_to_dashboard_transactions(
     result["payment_id"] = scored["transaction_id"].astype(str)
     result["created_at"] = pd.to_datetime(scored["timestamp"], utc=True, errors="raise")
     result["amount"] = pd.to_numeric(scored["amount"], errors="raise")
-    result["currency"] = scored.get("currency", pd.Series("INR", index=scored.index)).fillna("INR")
+    result["currency"] = scored.get("currency", pd.Series("USD", index=scored.index)).fillna("USD")
     result["status"] = scored["flagged"].map({True: "flagged", False: "scored"})
     result["method"] = scored.get(
-        "merchant_category", pd.Series("unknown", index=scored.index)
+        "ProductCD", pd.Series("unknown", index=scored.index)
     ).astype(str)
     result["order_id"] = ""
-    result["email"] = scored["user_id"].astype(str)
+    result["email"] = scored.get("P_emaildomain", pd.Series("unknown", index=scored.index)).astype(str)
     result["contact"] = ""
-    result["international"] = result["currency"].ne("INR")
+    result["international"] = False  # IEEE-CIS has no IP geolocation to compare against billing
 
     def first_available(*columns: str) -> pd.Series:
         for column in columns:
@@ -354,8 +282,8 @@ def uploaded_scores_to_dashboard_transactions(
         "velocity", "uploaded_velocity_per_hour", "card_txn_count_1h"
     )
     result["ip_billing"] = first_available("ip_billing")
-    result["ip_billing_mismatch"] = first_available("geo_mismatch")
-    result["new_device"] = first_available("is_new_device")
+    result["ip_billing_mismatch"] = pd.Series([None] * len(scored), index=scored.index)
+    result["new_device"] = first_available("uid_new_device")
     result["device"] = first_available("device")
     result.loc[
         result["ip_billing"].isna() & result["ip_billing_mismatch"].notna(),
@@ -369,9 +297,7 @@ def uploaded_scores_to_dashboard_transactions(
     ] = result.loc[
         result["device"].isna() & result["new_device"].notna(), "new_device"
     ].map({1.0: "New", 0.0: "Known", True: "New", False: "Known"})
-    result["amount_deviation"] = first_available(
-        "amount_deviation", "user_amount_zscore"
-    )
+    result["amount_deviation"] = first_available("amount_deviation", "uid_amount_zscore")
     result["hour"] = first_available("hour")
     result.loc[result["hour"].isna(), "hour"] = result.loc[
         result["hour"].isna(), "created_at"
@@ -601,6 +527,11 @@ def filter_transactions_by_date(
     return transactions.loc[timestamps.ge(start) & timestamps.lt(end_exclusive)].copy()
 
 
+def json_records(frame: pd.DataFrame) -> list[dict]:
+    """DataFrame -> JSON-safe records (NaN/NaT become null; numpy scalars become Python)."""
+    return json.loads(frame.to_json(orient="records", date_format="iso"))
+
+
 def chronological_transactions(transactions: pd.DataFrame) -> pd.DataFrame:
     """Normalize an uploaded batch into deterministic chronological order."""
     ordered = transactions.copy()
@@ -650,7 +581,7 @@ def score_uploaded_transactions(
     try:
         response = http_client.post(
             f"{api_url.rstrip('/')}/score/batch",
-            json=payload.to_dict(orient="records"),
+            json=json_records(payload),
             timeout=timeout,
         )
         response.raise_for_status()
@@ -693,7 +624,7 @@ def score_and_save_uploaded_dataset(
     try:
         response = http_client.post(
             f"{api_url.rstrip('/')}/datasets/score",
-            json={"filename": filename, "transactions": payload.to_dict(orient="records")},
+            json={"filename": filename, "transactions": json_records(payload)},
             timeout=timeout,
         )
         response.raise_for_status()

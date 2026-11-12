@@ -30,19 +30,20 @@ def test_azure_configuration_is_loaded_from_the_repository_root():
 
 
 def _transactions():
-    base = pd.Timestamp("2026-08-01T10:00:00Z")
+    """Three payments from one IEEE-CIS-style pseudo-customer; the last is out of pattern."""
     amounts = [100.0, 140.0, 500.0]
     return pd.DataFrame([
         {
             "transaction_id": f"report-{i}",
-            "timestamp": (base + pd.Timedelta(minutes=10 * i)).isoformat(),
-            "user_id": "report-user",
-            "device_id": "known-device" if i < 2 else "new-device",
-            "card_id": "report-card",
+            "TransactionDT": 36_000 + 600 * i,
             "amount": amount,
-            "billing_country": "IN",
-            "ip_country": "RU" if i == 2 else "IN",
-            "merchant_category": "electronics",
+            "card1": 4321,
+            "card4": "visa",
+            "card6": "credit",
+            "addr1": 299.0,
+            "ProductCD": "W",
+            "P_emaildomain": "gmail.com",
+            "DeviceInfo": "known-device" if i < 2 else "SM-B",
         }
         for i, amount in enumerate(amounts)
     ])
@@ -63,18 +64,29 @@ def test_report_evidence_values_equal_computed_features_exactly():
         "count_1h": int(row["card_txn_count_1h"]),
         "count_24h": int(row["card_txn_count_24h"]),
     }
-    assert evidence["geography"]["values"] == {
-        "billing_country": row["billing_country"],
-        "ip_country": row["ip_country"],
-        "mismatch": bool(row["geo_mismatch"]),
+    assert evidence["profile_velocity"]["values"] == {
+        "count_24h": int(row["uid_txn_count_24h"]),
+        "prior_total": int(row["uid_txn_count_prior"]),
     }
     assert evidence["amount_deviation"]["values"] == {
         "amount": float(row["amount"]),
-        "prior_mean": float(row["user_amount_mean"]),
-        "prior_std": float(row["user_amount_std"]),
-        "zscore": float(row["user_amount_zscore"]),
+        "prior_mean": float(row["uid_amount_mean"]),
+        "prior_std": float(row["uid_amount_std"]),
+        "zscore": float(row["uid_amount_zscore"]),
+        "prior_transactions": int(row["uid_txn_count_prior"]),
     }
-    assert evidence["device_history"]["values"]["is_new_device"] is bool(row["is_new_device"])
+    assert evidence["device_history"]["values"] == {
+        "new_device": bool(row["uid_new_device"]),
+        "new_product": bool(row["uid_new_product"]),
+    }
+    assert evidence["device_history"]["values"]["new_device"] is True
+
+
+def test_report_evidence_without_history_does_not_invent_a_baseline():
+    row = engineer_features(_transactions().iloc[[0]]).iloc[0]
+    evidence = {item["signal"]: item for item in evidence_from_features(row.to_dict())}
+    assert evidence["amount_deviation"]["values"] == {"amount": 100.0, "prior_transactions": 0}
+    assert "no earlier transactions" in evidence["amount_deviation"]["detail"]
 
 
 def test_demo_report_is_grounded_in_visible_synthetic_signals(monkeypatch):
@@ -114,7 +126,7 @@ def test_azure_failure_returns_verified_evidence_without_secret(monkeypatch):
     def fail(*_args):
         raise RuntimeError("provider failed and mentioned do-not-expose-this-secret")
 
-    report = generate_report(row, .82, True, .26, ["Billing country IN, but IP country RU"], fail)
+    report = generate_report(row, .82, True, .26, ["Device SM-B is new for this customer profile"], fail)
     assert report["status"] == "failed"
     assert report["summary"] is None
     assert report["evidence"] == evidence_from_features(row)
@@ -142,13 +154,13 @@ def test_azure_request_is_mocked_and_grounded_in_verified_evidence(monkeypatch):
 
     monkeypatch.setattr(report_module.requests, "post", fake_post)
     row = engineer_features(_transactions()).iloc[-1].to_dict()
-    generated = generate_report(row, .82, True, .26, ["Billing country IN, but IP country RU"])
+    generated = generate_report(row, .82, True, .26, ["Device SM-B is new for this customer profile"])
 
     assert generated["status"] == "generated"
     messages = captured["json"]["messages"]
     assert messages[0]["content"] == SYSTEM_PROMPT
     assert "never add" in messages[0]["content"].lower()
-    assert "Billing country IN and IP country RU do not match." in messages[1]["content"]
+    assert "Device SM-B was not previously seen for this customer profile." in messages[1]["content"]
     assert f"Transaction amount {row['amount']:.2f}" in messages[1]["content"]
     assert captured["headers"]["api-key"] == "mock-key"
 
@@ -174,7 +186,7 @@ def test_transaction_chat_is_grounded_in_selected_scored_context(monkeypatch):
         .82,
         True,
         .26,
-        ["Billing country IN, but IP country RU"],
+        ["Device SM-B is new for this customer profile"],
         "Why was this blocked?",
         [{"role": "user", "content": "What is the amount?"}],
         fake_writer,
@@ -186,7 +198,7 @@ def test_transaction_chat_is_grounded_in_selected_scored_context(monkeypatch):
         "score": .82,
         "blocking_threshold": .26,
         "blocked": True,
-        "reasons": ["Billing country IN, but IP country RU"],
+        "reasons": ["Device SM-B is new for this customer profile"],
     }
     assert captured["context"]["verified_evidence"] == evidence_from_features(row)
     assert captured["question"] == "Why was this blocked?"
@@ -256,14 +268,14 @@ def test_scored_transaction_chat_has_a_grounded_backend_fallback_without_azure(m
         .82,
         True,
         .26,
-        ["Billing country IN, but IP country RU"],
+        ["Device SM-B is new for this customer profile"],
         "Why was this transaction flagged?",
     )
 
     assert result["status"] == "generated"
     assert result["provider"] == "grounded-rules"
     assert "0.820" in result["answer"]
-    assert "Billing country IN, but IP country RU" in result["answer"]
+    assert "Device SM-B is new for this customer profile" in result["answer"]
 
 
 def test_preview_chat_has_a_grounded_backend_fallback_without_azure(monkeypatch):

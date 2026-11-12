@@ -8,9 +8,12 @@ backend/data/*.sqlite3
 backend/data/*.sqlite3-shm
 backend/data/*.sqlite3-wal
 
-# backend/data/transactions.csv, backend/models/fraud_detector.joblib, and
-# backend/reports/ are
-# committed on purpose: they're the demo's checked-in trained model and
-# held-out evaluation artifacts, regenerable at any time with
-# `python -m backend.src.train` (see README Quick start), so judges and deployment
-# get a working app without a multi-minute training run first.
+# Raw IEEE-CIS Kaggle files (~680 MB) are large and licensed under the competition
+# rules, so they are never committed. Download them from
+# https://www.kaggle.com/competitions/ieee-fraud-detection/data into backend/data/ieee/.
+backend/data/ieee/
+
+# backend/models/fraud_detector.joblib and backend/reports/ are committed on purpose:
+# they're the demo's checked-in trained model and held-out evaluation artifacts,
+# regenerable with `python -m backend.src.train` (needs the IEEE-CIS files above), so
+# the app works without a multi-minute training run first.
