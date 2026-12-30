@@ -416,3 +416,61 @@ def test_confirm_fraud_rechecks_state_and_switches_to_refund_path_if_capture_won
         ).confirm_fraud("pay_capture_race", actor="reviewer@example.com")
 
     assert store.get_review("pay_capture_race")["review_status"] == "already_captured"
+
+
+def test_payment_confirmed_as_fraud_cannot_be_captured(tmp_path):
+    store = ReviewStore(tmp_path / "enforcement.sqlite3")
+    payment = {
+        "id": "pay_fraud_then_capture",
+        "order_id": "order_fraud_then_capture",
+        "amount": 7400,
+        "currency": "INR",
+        "status": "authorized",
+        "captured": False,
+    }
+    add_review(store, payment)
+    gateway = FakeRazorpayGateway(payment)
+    service = EnforcementService(store, gateway, mode="test")
+    service.confirm_fraud("pay_fraud_then_capture", actor="analyst@example.com")
+
+    with pytest.raises(EnforcementError, match="different review decision"):
+        service.approve_and_capture("pay_fraud_then_capture", actor="reviewer@example.com")
+
+    assert gateway.capture_calls == []
+    review = store.get_review("pay_fraud_then_capture")
+    assert review["review_status"] == "confirmed_fraud"
+    assert review["fulfillment_status"] == "stopped"
+    assert [
+        (entry["action"], entry["outcome"])
+        for entry in store.list_audit_entries("pay_fraud_then_capture")
+    ] == [("confirm_fraud", "succeeded"), ("capture", "failed")]
+
+
+def test_capture_rechecks_the_decision_made_while_razorpay_was_being_queried(tmp_path):
+    store = ReviewStore(tmp_path / "enforcement.sqlite3")
+    payment = {
+        "id": "pay_concurrent_fraud",
+        "order_id": "order_concurrent_fraud",
+        "amount": 7400,
+        "currency": "INR",
+        "status": "authorized",
+        "captured": False,
+    }
+    add_review(store, payment)
+
+    class ConcurrentFraudGateway(FakeRazorpayGateway):
+        def fetch_order(self, order_id: str) -> dict:
+            EnforcementService(
+                store, FakeRazorpayGateway(payment), mode="test"
+            ).confirm_fraud("pay_concurrent_fraud", actor="analyst@example.com")
+            return super().fetch_order(order_id)
+
+    gateway = ConcurrentFraudGateway(payment)
+
+    with pytest.raises(EnforcementError, match="different review decision"):
+        EnforcementService(store, gateway, mode="test").approve_and_capture(
+            "pay_concurrent_fraud", actor="reviewer@example.com"
+        )
+
+    assert gateway.capture_calls == []
+    assert store.get_review("pay_concurrent_fraud")["review_status"] == "confirmed_fraud"

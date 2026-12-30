@@ -27,7 +27,9 @@ class FraudScorer:
         self.threshold = float(self.artifact["threshold"])
         self.feature_names = self.artifact.get("feature_names", MODEL_FEATURES)
         self.categories = self.artifact["categories"]
-        self.state = FeatureState(categories=self.categories)
+        self.state = FeatureState(
+            categories=self.categories, frequencies=self.artifact["frequencies"]
+        )
         self._lock = Lock()
 
     def score_batch(self, transactions: pd.DataFrame) -> pd.DataFrame:

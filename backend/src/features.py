@@ -9,6 +9,13 @@ History features (counts, amount statistics, "new email/device/product for this 
 use only transactions strictly earlier than the row being scored. Rows that share a
 timestamp see the same prior state and are inserted into history afterwards.
 
+Two more groups help separate unusual-but-legitimate payments from fraud:
+
+* ``D*_start_day`` turns Vesta's "days since" columns into the calendar day they point
+  to. That day stays the same across one account's payments, while the raw gap grows.
+* ``*_frequency`` is how common a card, area, email domain or device was in the training
+  window. The table is learned from training rows only and saved with the model.
+
 Vesta's own engineered columns (C*, D*, M*, V*, id_*) are passed through unchanged;
 their exact meaning is masked by the dataset publisher.
 """
@@ -56,6 +63,24 @@ CATEGORICAL = (
 )
 MIN_CATEGORY_COUNT = 20
 
+# Vesta time gaps converted to the (stable) calendar day they point back to.
+START_DAY_SOURCES = ["D2", "D4", "D10", "D11", "D15"]
+START_DAY_FEATURES = [f"{column}_start_day" for column in START_DAY_SOURCES]
+# Columns whose earlier average is tracked for each customer profile.
+PROFILE_SOURCES = ["C1", "C5", "C9", "C11", "C13", "C14", "D4", "D9", "D10", "D15", "dist1"]
+PROFILE_FEATURES = [f"uid_{column}_mean" for column in PROFILE_SOURCES]
+# Feature name -> columns whose combined value is counted in the training window.
+FREQUENCY_KEYS = {
+    "card1_frequency": ["card1"],
+    "addr1_frequency": ["addr1"],
+    "card1_addr1_frequency": ["card1", "addr1"],
+    "card_frequency": ["card1", "card2", "card3", "card5", "card4", "card6"],
+    "P_emaildomain_frequency": ["P_emaildomain"],
+    "DeviceInfo_frequency": ["DeviceInfo"],
+    "browser_frequency": ["id_31"],
+}
+FREQUENCY_FEATURES = list(FREQUENCY_KEYS)
+
 ENGINEERED = [
     "amount_log", "amount_cents", "hour_sin", "hour_cos", "weekday",
     "email_mismatch", "card_txn_count_1h", "card_txn_count_24h",
@@ -68,7 +93,8 @@ ENGINEERED = [
 def model_features(v_features: list[str] | None = None) -> list[str]:
     v_features = V_FEATURES if v_features is None else v_features
     return (
-        ["amount"] + ENGINEERED + NUMERIC_NATIVE + v_features
+        ["amount"] + ENGINEERED + START_DAY_FEATURES + PROFILE_FEATURES + FREQUENCY_FEATURES
+        + NUMERIC_NATIVE + v_features
         + [f"{column}_code" for column in CATEGORICAL]
     )
 
@@ -87,6 +113,40 @@ def fit_categories(frame: pd.DataFrame) -> dict[str, dict[str, int]]:
         kept = sorted(counts[counts >= MIN_CATEGORY_COUNT].index)
         categories[column] = {value: code for code, value in enumerate(kept)}
     return categories
+
+
+def _frequency_key(frame: pd.DataFrame, columns: list[str]) -> pd.Series:
+    """Join key columns as text, formatting numbers as float64 so int and float inputs match."""
+    parts = [
+        (
+            pd.to_numeric(frame[column], errors="coerce").astype("float64")
+            if column in NUMERIC_NATIVE else frame[column]
+        ).astype(object).where(frame[column].notna(), "missing").astype(str)
+        for column in columns
+    ]
+    return parts[0] if len(parts) == 1 else parts[0].str.cat(parts[1:], sep="|")
+
+
+def fit_frequencies(frame: pd.DataFrame) -> dict[str, dict[str, float]]:
+    """Share of rows holding each value. Fit on training rows only."""
+    frame = frame.reindex(columns=list(dict.fromkeys(sum(FREQUENCY_KEYS.values(), []))))
+    return {
+        name: _frequency_key(frame, columns).value_counts(normalize=True).to_dict()
+        for name, columns in FREQUENCY_KEYS.items()
+    }
+
+
+def frequency_features(
+    frame: pd.DataFrame, frequencies: dict[str, dict[str, float]]
+) -> pd.DataFrame:
+    """Look up each row's training-window frequency; values never seen in training get 0."""
+    return pd.DataFrame(
+        {
+            name: _frequency_key(frame, columns).map(frequencies.get(name, {})).astype(float).fillna(0.0)
+            for name, columns in FREQUENCY_KEYS.items()
+        },
+        index=frame.index,
+    )
 
 
 @dataclass
@@ -111,6 +171,8 @@ class FeatureState:
     """Mutable history used for chronological batch or online scoring."""
 
     categories: dict[str, dict[str, int]] | None = None
+    # Never fitted on the rows being scored: that would let later rows change earlier ones.
+    frequencies: dict[str, dict[str, float]] | None = None
     card_1h: dict[str, deque] = field(default_factory=lambda: defaultdict(deque))
     card_24h: dict[str, deque] = field(default_factory=lambda: defaultdict(deque))
     uid_24h: dict[str, deque] = field(default_factory=lambda: defaultdict(deque))
@@ -119,6 +181,8 @@ class FeatureState:
     uid_devices: dict[str, set] = field(default_factory=lambda: defaultdict(set))
     uid_products: dict[str, set] = field(default_factory=lambda: defaultdict(set))
     uid_last_seconds: dict[str, float] = field(default_factory=dict)
+    # uid -> (sum, count of known values) for each PROFILE_SOURCES column
+    uid_profile: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
     latest_seconds: float | None = None
 
 
@@ -191,7 +255,12 @@ def engineer_features(frame: pd.DataFrame, state: FeatureState | None = None) ->
     email_known = data["P_emaildomain"].notna().to_numpy()
     device_known = data["DeviceInfo"].notna().to_numpy()
 
+    profile_values = data[PROFILE_SOURCES].to_numpy(dtype=float)
+    profile_known = ~np.isnan(profile_values)
+    profile_values = np.where(profile_known, profile_values, 0.0)
+
     n = len(data)
+    profile_means = np.full((n, len(PROFILE_SOURCES)), np.nan)
     out = {name: np.zeros(n, dtype=float) for name in ENGINEERED}
     # Group rows that share a second: they all observe the same prior state.
     boundaries = np.flatnonzero(np.diff(seconds)) + 1
@@ -218,6 +287,9 @@ def engineer_features(frame: pd.DataFrame, state: FeatureState | None = None) ->
             out["amount_to_uid_mean_ratio"][i] = (
                 float(np.clip(amounts[i] / mean, 0.0, 25.0)) if has_history and mean > 1e-9 else np.nan
             )
+            if has_history:
+                sums, counts = state.uid_profile[u]
+                np.divide(sums, counts, out=profile_means[i], where=counts > 0)
             last = state.uid_last_seconds.get(u)
             out["seconds_since_uid_last_txn"][i] = (t - last) if last is not None else -1.0
             out["rapid_repeat"][i] = float(last is not None and 0.0 <= t - last <= 300.0)
@@ -231,6 +303,13 @@ def engineer_features(frame: pd.DataFrame, state: FeatureState | None = None) ->
             state.uid_24h[u].append(t)
             state.uid_stats.setdefault(u, RunningStats()).update(amounts[i])
             state.uid_last_seconds[u] = t
+            if u not in state.uid_profile:
+                state.uid_profile[u] = (
+                    np.zeros(len(PROFILE_SOURCES)), np.zeros(len(PROFILE_SOURCES))
+                )
+            sums, counts = state.uid_profile[u]
+            sums += profile_values[i]
+            counts += profile_known[i]
             if email_known[i]:
                 state.uid_emails[u].add(email[i])
             if device_known[i]:
@@ -248,7 +327,13 @@ def engineer_features(frame: pd.DataFrame, state: FeatureState | None = None) ->
         data["P_emaildomain"].notna() & data["R_emaildomain"].notna()
         & (data["P_emaildomain"] != data["R_emaildomain"])
     ).to_numpy(dtype=float)
-    engineered = pd.DataFrame(out, index=data.index)
+    days = seconds / 86400.0
+    for column, name in zip(START_DAY_SOURCES, START_DAY_FEATURES):
+        out[name] = days - data[column].to_numpy(dtype=float)
+    out.update(zip(PROFILE_FEATURES, profile_means.T))
+    engineered = pd.concat(
+        [pd.DataFrame(out, index=data.index), frequency_features(data, state.frequencies or {})], axis=1
+    )
     codes = pd.DataFrame(
         {
             f"{column}_code": data[column].astype("string").map(state.categories[column]).astype(float)

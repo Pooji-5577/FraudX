@@ -1,22 +1,22 @@
 [
   {
     "model": "tuned_xgboost_uncalibrated",
-    "average_precision": 0.549623200800347,
-    "roc_auc": 0.9094184332713305
+    "average_precision": 0.6037100426856157,
+    "roc_auc": 0.9281166421443838
   },
   {
     "model": "tuned_xgboost_calibrated",
-    "average_precision": 0.5420767409056811,
-    "roc_auc": 0.9091679678331924
+    "average_precision": 0.5946422741650191,
+    "roc_auc": 0.92767406169306
   },
   {
     "model": "random_forest",
-    "average_precision": 0.4673017601547535,
-    "roc_auc": 0.874094823497434
+    "average_precision": 0.4671190532718635,
+    "roc_auc": 0.8812596820857357
   },
   {
     "model": "logistic_regression",
-    "average_precision": 0.25119580729331104,
-    "roc_auc": 0.8428604547076757
+    "average_precision": 0.25471885517637816,
+    "roc_auc": 0.8446210218507442
   }
 ]

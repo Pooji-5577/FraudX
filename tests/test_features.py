@@ -8,6 +8,7 @@ from backend.src.features import (
     FeatureState,
     engineer_features,
     fit_categories,
+    fit_frequencies,
 )
 
 COLUMNS = [
@@ -130,3 +131,32 @@ def test_history_is_keyed_independently_of_numeric_dtype():
     featured = engineer_features(later, state)
     assert featured.loc[0, "uid_txn_count_prior"] == 1
     assert featured.loc[0, "card_txn_count_1h"] == 1
+
+
+def test_profile_averages_use_only_earlier_known_values():
+    rows = _rows()
+    rows["C1"] = [2.0, np.nan, 10.0]
+    featured = engineer_features(rows)
+    assert np.isnan(featured.loc[0, "uid_C1_mean"])  # no history yet
+    assert featured.loc[1, "uid_C1_mean"] == 2.0
+    assert featured.loc[2, "uid_C1_mean"] == 2.0  # the missing value is skipped, not counted as 0
+
+
+def test_start_day_is_stable_while_the_raw_gap_grows():
+    rows = _rows()
+    rows["TransactionDT"] = [10 * 86_400, 12 * 86_400, 15 * 86_400]
+    rows["D2"] = [4.0, 6.0, 9.0]
+    assert engineer_features(rows)["D2_start_day"].tolist() == [6.0, 6.0, 6.0]
+
+
+def test_frequencies_come_from_training_rows_and_ignore_dtype_and_missing_style():
+    training = pd.DataFrame({"card1": [1111, 1111, 2222, 3333], "P_emaildomain": ["gmail.com", None, None, None]})
+    state = FeatureState(
+        categories=fit_categories(training), frequencies=fit_frequencies(training)
+    )
+    rows = _rows()
+    rows["card1"] = [1111.0, 9999.0, 2222.0]
+    rows["P_emaildomain"] = ["gmail.com", np.nan, None]
+    featured = engineer_features(rows, state)
+    assert featured["card1_frequency"].tolist() == [0.5, 0.0, 0.25]  # unseen card -> 0
+    assert featured["P_emaildomain_frequency"].tolist() == [0.25, 0.75, 0.75]

@@ -19,7 +19,10 @@ from backend.src.explain import shap_contributions
 from backend.src.features import (
     C_FEATURES,
     D_FEATURES,
+    FREQUENCY_FEATURES,
     MODEL_FEATURES,
+    PROFILE_FEATURES,
+    START_DAY_FEATURES,
     V_FEATURES,
     FeatureState,
     engineer_features,
@@ -57,7 +60,9 @@ def _build_signal_groups() -> dict[str, list[str]]:
             ]),
         ],
         "Vesta count features (C)": list(C_FEATURES),
-        "Vesta time-delta features (D)": list(D_FEATURES),
+        "Vesta time-delta features (D)": [*D_FEATURES, *START_DAY_FEATURES],
+        "Customer profile averages": list(PROFILE_FEATURES),
+        "How common the card, email or device is": list(FREQUENCY_FEATURES),
         "Vesta match flags (M)": categorical_codes([f"M{i}" for i in range(1, 10)]),
         "Vesta engineered features (V)": list(V_FEATURES),
     }
@@ -124,7 +129,10 @@ def compute_global_importance(
 
     artifact = joblib.load(root / "models" / "fraud_detector.joblib")
     raw = load_ieee(root / "data" / "ieee")
-    featured = engineer_features(raw, FeatureState(categories=artifact["categories"]))
+    featured = engineer_features(
+        raw,
+        FeatureState(categories=artifact["categories"], frequencies=artifact["frequencies"]),
+    )
     test_started = pd.Timestamp(artifact["test_started"])
     test = featured[featured["timestamp"] >= test_started]
     # SHAP over ~177k rows x deep trees is slow; every 9th row spans the whole window.

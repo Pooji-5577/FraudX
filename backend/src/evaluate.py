@@ -53,7 +53,11 @@ def metrics_at_threshold(y_true, probabilities, threshold: float, cost_fp: float
     }
 
 
-# Illustrative error costs used to pick the review threshold. They are assumptions, not
+# The review threshold keeps at least this share of fraud (the level the first IEEE-CIS
+# model reached on the same validation window) and then minimizes false alarms.
+MIN_RECALL = 0.79
+
+# Illustrative error costs used to report the trade-off. They are assumptions, not
 # observed losses: $5 to review a legitimate payment, $100 for a missed fraud. (At the
 # earlier $500 the cost-optimal rule on IEEE-CIS flagged ~42% of transactions.)
 COST_FP = 5.0
@@ -66,10 +70,10 @@ def sweep_thresholds(
     if cost_fp < 0 or cost_fn < 0:
         raise ValueError("costs must be non-negative")
     if thresholds is None:
-        # Calibrated rare-event models often have useful operating points below
-        # 0.05, so search that region more finely than the rest of the range.
+        # Rare-event models often have useful operating points below 0.10, so search
+        # that region more finely than the rest of the range.
         thresholds = np.unique(
-            np.concatenate([np.linspace(0.001, 0.05, 50), np.linspace(0.06, 0.99, 94)])
+            np.concatenate([np.linspace(0.001, 0.1, 100), np.linspace(0.11, 0.99, 89)])
         )
     rows = [metrics_at_threshold(y_true, probabilities, float(t), cost_fp, cost_fn) for t in thresholds]
     return pd.DataFrame(rows)
@@ -80,6 +84,16 @@ def best_cost_threshold(curve: pd.DataFrame) -> dict:
         raise ValueError("threshold curve is empty")
     # Stable tie-break: lower cost, then higher recall, then higher threshold.
     row = curve.sort_values(["total_cost", "recall", "threshold"], ascending=[True, False, False]).iloc[0]
+    return row.to_dict()
+
+
+def fewest_false_alarms_threshold(curve: pd.DataFrame, min_recall: float) -> dict:
+    """Return the threshold with the fewest false positives that still reaches ``min_recall``."""
+    eligible = curve[curve["recall"] >= min_recall]
+    if eligible.empty:
+        raise ValueError(f"no threshold reaches recall {min_recall}")
+    # Stable tie-break: fewer false alarms, then higher recall, then higher threshold.
+    row = eligible.sort_values(["fp", "recall", "threshold"], ascending=[True, False, False]).iloc[0]
     return row.to_dict()
 
 
@@ -121,7 +135,7 @@ def write_evaluation_artifacts(
         "evaluation_split": "most recent 30% by timestamp",
         "threshold_selection": {
             "source": "validation window inside the earlier 70% training period",
-            "objective": "minimum illustrative false-positive/false-negative cost",
+            "objective": f"fewest false positives with validation recall of at least {MIN_RECALL:.0%}",
             "test_set_used_for_selection": False,
             **validation_selection,
         },

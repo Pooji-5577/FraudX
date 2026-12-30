@@ -5,7 +5,12 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from backend.src.features import MODEL_FEATURES
+from backend.src.features import (
+    FREQUENCY_KEYS,
+    MODEL_FEATURES,
+    PROFILE_FEATURES,
+    START_DAY_FEATURES,
+)
 
 
 def shap_contributions(model, matrix: pd.DataFrame) -> np.ndarray:
@@ -89,6 +94,21 @@ def _reason(feature: str, row: pd.Series) -> str:
     }
     if feature in reasons:
         return reasons[feature]()  # lazy: only the requested feature is formatted
+    if feature in FREQUENCY_KEYS:
+        subject = " + ".join(FREQUENCY_KEYS[feature])
+        if value <= 0:
+            return f"This {subject} value was never seen in the training data"
+        return f"This {subject} value appears in {value:.3%} of training transactions"
+    if feature in PROFILE_FEATURES:
+        column = feature[len("uid_"):-len("_mean")]
+        if pd.isna(value):
+            return f"No earlier {column} values were available for this customer profile"
+        return f"Customer profile's earlier average {column} was {_fmt(value)}"
+    if feature in START_DAY_FEATURES:
+        column = feature[: -len("_start_day")]
+        if pd.isna(value):
+            return f"{column} was not provided for this transaction, which the model associates with higher risk"
+        return f"Start day estimated from Vesta time-delta {column} contributed to the risk score"
     if feature.endswith("_code"):
         column = feature[: -len("_code")]
         raw = row.get(column)

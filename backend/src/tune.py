@@ -11,22 +11,34 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import ParameterSampler
 from xgboost import XGBClassifier
 
-# 590k rows x 191 features makes each candidate cost ~1 min, so the budget is far
-# smaller than the 144 used on the 50k-row synthetic set.
-SEARCH_ITERATIONS = 12
+# 590k rows x 214 features makes each candidate cost about a minute, so the budget is small
+# and centred on the region that did best in exploration on the same two temporal folds:
+# deep trees, a low learning rate, and little or no extra weight on fraud rows.
+SEARCH_ITERATIONS = 6
 SEARCH_SPACE = {
-    "scale_pos_weight_multiplier": (0.25, 0.4, 0.55, 0.75, 1.0),
-    "max_depth": (4, 5, 6, 8),
-    "n_estimators": (250, 400, 600),
-    "learning_rate": (0.04, 0.06, 0.09),
-    "min_child_weight": (1, 4, 8, 12),
-    "subsample": (0.75, 0.85, 0.95, 1.0),
-    "colsample_bytree": (0.4, 0.5, 0.7, 0.9),
-    "gamma": (0.0, 0.1, 0.3, 0.6),
-    "reg_alpha": (0.0, 0.05, 0.2, 0.75),
-    "reg_lambda": (1.5, 3.0, 6.0, 10.0),
-    "max_delta_step": (0, 1, 3),
+    # 0.035 is about 1 / class ratio, i.e. no extra weight on fraud rows.
+    "scale_pos_weight_multiplier": (0.035, 0.1, 0.25),
+    "max_depth": (8, 9, 10, 11),
+    "n_estimators": (500, 700, 900),
+    "learning_rate": (0.03, 0.04, 0.05),
+    "min_child_weight": (1, 4, 8),
+    "subsample": (0.75, 0.85, 0.95),
+    "colsample_bytree": (0.3, 0.4, 0.5),
+    "gamma": (0.0, 0.1, 0.3),
+    "reg_alpha": (0.0, 0.2, 0.75),
+    "reg_lambda": (3.0, 6.0, 10.0),
+    "max_delta_step": (0,),
 }
+# Known-good configurations from the exploratory runs, always included.
+REFERENCE_CANDIDATES = [
+    {
+        "scale_pos_weight_multiplier": 0.035, "max_depth": depth, "n_estimators": trees,
+        "learning_rate": rate, "min_child_weight": 4, "subsample": 0.85,
+        "colsample_bytree": 0.4, "gamma": 0.0, "reg_alpha": 0.2, "reg_lambda": 3.0,
+        "max_delta_step": 0,
+    }
+    for depth, trees, rate in ((10, 900, 0.03), (9, 500, 0.05))
+]
 
 
 def make_xgboost(params: dict, seed: int) -> XGBClassifier:
@@ -82,20 +94,7 @@ def temporal_xgboost_search(
     rows: list[dict] = []
     folds = _temporal_folds(x_fit, y_fit, x_validation, y_validation)
     candidates = list(ParameterSampler(SEARCH_SPACE, n_iter=SEARCH_ITERATIONS, random_state=seed))
-    # Always include a known-good reference configuration (from the exploratory run).
-    candidates.append({
-        "scale_pos_weight_multiplier": 0.5,
-        "max_depth": 6,
-        "n_estimators": 300,
-        "learning_rate": 0.08,
-        "min_child_weight": 4,
-        "subsample": 0.85,
-        "colsample_bytree": 0.5,
-        "gamma": 0.0,
-        "reg_alpha": 0.0,
-        "reg_lambda": 2.0,
-        "max_delta_step": 0,
-    })
+    candidates.extend(REFERENCE_CANDIDATES)
     for index, candidate in enumerate(candidates, start=1):
         candidate = dict(candidate)
         multiplier = float(candidate.pop("scale_pos_weight_multiplier"))
@@ -123,8 +122,11 @@ def temporal_xgboost_search(
             "validation_roc_auc": float(np.mean(fold_roc_auc)),
             "selection_score": mean_pr_auc - 0.15 * std_pr_auc,
         })
-        if True:
-            print(f"XGBoost temporal search: {index}/{len(candidates)} candidates")
+        print(
+            f"XGBoost temporal search: {index}/{len(candidates)} candidates, "
+            f"PR-AUC {mean_pr_auc:.4f}",
+            flush=True,
+        )
 
     results = pd.DataFrame(rows).sort_values(
         ["selection_score", "validation_pr_auc_min", "validation_roc_auc", "max_depth"],

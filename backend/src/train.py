@@ -19,7 +19,8 @@ from backend.src.calibration import TemporalCalibratedClassifier
 from backend.src.evaluate import (
     COST_FN,
     COST_FP,
-    best_cost_threshold,
+    MIN_RECALL,
+    fewest_false_alarms_threshold,
     sweep_thresholds,
     write_evaluation_artifacts,
 )
@@ -28,6 +29,8 @@ from backend.src.features import (
     FeatureState,
     engineer_features,
     fit_categories,
+    fit_frequencies,
+    frequency_features,
     model_matrix,
 )
 from backend.src.ieee_data import load_ieee
@@ -55,9 +58,17 @@ def train_pipeline(
     raw = load_ieee(nrows=rows)
     # Category vocabularies come from the training window only.
     categories = fit_categories(raw.iloc[: int(len(raw) * 0.70)])
-    featured = engineer_features(raw, FeatureState(categories=categories))
+    frequencies = fit_frequencies(raw.iloc[: int(len(raw) * 0.70)])
+    featured = engineer_features(
+        raw, FeatureState(categories=categories, frequencies=frequencies)
+    )
     train, test, test_cutoff = _split_before_timestamp(featured, 0.70)
     search_fit, validation, validation_cutoff = _split_before_timestamp(train, 0.80)
+    # While choosing settings and the threshold, validation must look like unseen data, so
+    # these frequencies come from the learning window alone. The final fit uses all of train.
+    search_frequencies = fit_frequencies(search_fit)
+    search_fit = search_fit.assign(**frequency_features(search_fit, search_frequencies))
+    validation = validation.assign(**frequency_features(validation, search_frequencies))
     x_search_fit = model_matrix(search_fit)
     y_search_fit = search_fit["is_fraud"].astype(int)
     x_validation = model_matrix(validation)
@@ -90,7 +101,7 @@ def train_pipeline(
     validation_curve = sweep_thresholds(
         y_validation, validation_raw, cost_fp=COST_FP, cost_fn=COST_FN
     )
-    validation_policy = best_cost_threshold(validation_curve)
+    validation_policy = fewest_false_alarms_threshold(validation_curve, MIN_RECALL)
     decision_threshold = float(validation_policy["threshold"])
     calibrator = IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0)
     calibrator.fit(validation_raw, y_validation)
@@ -165,6 +176,7 @@ def train_pipeline(
         "model_name": production_model_name,
         "feature_names": MODEL_FEATURES,
         "categories": categories,
+        "frequencies": frequencies,
         "dataset": "IEEE-CIS Fraud Detection (Kaggle), train_transaction + train_identity",
         "threshold": decision_threshold,
         "threshold_selected_on": "validation",

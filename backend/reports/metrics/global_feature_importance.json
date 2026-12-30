@@ -4,17 +4,19 @@
   "sampling": "every 9th row of the held-out window",
   "method": "mean(|SHAP value|) per model feature over the held-out test set, grouped into dashboard signal names and normalized to sum to 100%",
   "signal_importance_percent": {
-    "Transaction velocity": 2.2,
-    "Amount deviation": 7.7,
-    "New identity signals": 0.5,
+    "Transaction velocity": 1.3,
+    "Amount deviation": 6.4,
+    "New identity signals": 0.4,
     "Time of day": 2.3,
     "Transaction recency": 1.2,
-    "Card & billing profile": 15.1,
-    "Email domain": 2.9,
-    "Device & browser identity": 5.3,
-    "Vesta count features (C)": 21.2,
-    "Vesta time-delta features (D)": 13.0,
-    "Vesta match flags (M)": 6.6,
-    "Vesta engineered features (V)": 22.0
+    "Card & billing profile": 10.8,
+    "Email domain": 1.7,
+    "Device & browser identity": 4.8,
+    "Vesta count features (C)": 18.8,
+    "Vesta time-delta features (D)": 15.6,
+    "Customer profile averages": 4.9,
+    "How common the card, email or device is": 7.3,
+    "Vesta match flags (M)": 5.8,
+    "Vesta engineered features (V)": 18.8
   }
 }

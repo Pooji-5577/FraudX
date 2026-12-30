@@ -396,6 +396,11 @@ class EnforcementService:
                 )
             raise
 
+    @staticmethod
+    def _require_pending_review(review: dict[str, Any] | None) -> None:
+        if review is None or review["review_status"] != "pending_review":
+            raise EnforcementError("This payment already has a different review decision.")
+
     def _approve_and_capture(self, payment_id: str, actor: str) -> dict[str, Any]:
         review = self.store.get_review(payment_id)
         if review is None:
@@ -423,6 +428,7 @@ class EnforcementService:
             return review
         if payment.get("status") != "authorized" or payment.get("captured") is True:
             raise EnforcementError("Only an authorized, uncaptured payment can be captured.")
+        self._require_pending_review(review)
         order_id = review.get("order_id")
         if not order_id:
             raise EnforcementError("The payment has no Razorpay order; exact capture cannot be verified.")
@@ -431,6 +437,8 @@ class EnforcementService:
         currency = str(order.get("currency") or "")
         if amount != review["amount"] or currency != review["currency"]:
             raise EnforcementError("Razorpay order amount or currency does not match the held payment.")
+        # Another reviewer may have decided while Razorpay was being queried.
+        self._require_pending_review(self.store.get_review(payment_id))
         self.gateway.capture_payment(payment_id, amount=amount, currency=currency)
         result = self.store.complete_decision(
             payment_id,

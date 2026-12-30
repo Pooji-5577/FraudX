@@ -14,14 +14,16 @@ import pandas as pd
 from xgboost import XGBClassifier
 
 from backend.src import features
-from backend.src.features import FeatureState, engineer_features, fit_categories, model_matrix
+from backend.src.features import FeatureState, engineer_features, fit_categories, fit_frequencies, model_matrix
 from backend.src.ieee_data import load_ieee
 
 
 def select(top: int = 80, seed: int = 20260903) -> list[str]:
     raw = load_ieee()
     cut = int(len(raw) * 0.70)
-    state = FeatureState(categories=fit_categories(raw.iloc[:cut]))
+    state = FeatureState(
+        categories=fit_categories(raw.iloc[:cut]), frequencies=fit_frequencies(raw.iloc[:cut])
+    )
     all_v = [f"V{i}" for i in range(1, 340)]
     columns = features.model_features(all_v)
     featured = engineer_features(raw.iloc[:cut], state)

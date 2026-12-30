@@ -1,8 +1,8 @@
-# FraudLens
+# FraudX
 
-[![tests](https://github.com/Pooji-5577/FraudLens/actions/workflows/tests.yml/badge.svg)](https://github.com/Pooji-5577/FraudLens/actions/workflows/tests.yml)
+[![tests](https://github.com/Pooji-5577/FraudX/actions/workflows/tests.yml/badge.svg)](https://github.com/Pooji-5577/FraudX/actions/workflows/tests.yml)
 
-FraudLens is a payment-risk review workspace built for the Razorpay Buildathon AI Risk Manager track. It helps an analyst:
+FraudX is a payment-risk review workspace built for the Razorpay Buildathon AI Risk Manager track. It helps an analyst:
 
 - Find suspicious transactions.
 - See the signals behind a fraud score.
@@ -13,7 +13,7 @@ FraudLens is a payment-risk review workspace built for the Razorpay Buildathon A
 The model produces the score and evidence. AI can explain that evidence, but it cannot change the score or take a payment action.
 
 > [!IMPORTANT]
-> FraudLens is a hackathon prototype, not a production fraud-prevention system. The model is trained on the public IEEE-CIS Fraud Detection dataset (Vesta, via Kaggle) and evaluated on its newest transactions. Those results describe that dataset only; they are not Razorpay or production metrics. FraudLens never automatically captures, blocks, or refunds a real payment.
+> FraudX is a hackathon prototype, not a production fraud-prevention system. The model is trained on the public IEEE-CIS Fraud Detection dataset (Vesta, via Kaggle) and evaluated on its newest transactions. Those results describe that dataset only; they are not Razorpay or production metrics. FraudX never automatically captures, blocks, or refunds a real payment.
 
 ## Quick start
 
@@ -28,7 +28,7 @@ The model produces the score and evidence. AI can explain that evidence, but it 
 Run these commands from the directory that contains this repository:
 
 ```bash
-cd fraud-spike-detector
+cd FraudX
 python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -96,7 +96,7 @@ For a short demo:
 
 ## What is real and what is simulated?
 
-FraudLens keeps its demo, model, and Razorpay flows separate.
+FraudX keeps its demo, model, and Razorpay flows separate.
 
 | Area | Data source | Behavior |
 |---|---|---|
@@ -106,7 +106,7 @@ FraudLens keeps its demo, model, and Razorpay flows separate.
 | Razorpay integration | Razorpay Test Mode payments | Loads real Test Mode payment records and supports explicit human-approved capture or refund actions. |
 | AI explanation | Existing transaction fields and deterministic evidence | Summarizes supplied facts. It cannot invent missing evidence or initiate a payment action. |
 
-Razorpay payment records are not automatically sent to the model. The model expects Vesta's IEEE-CIS fields (card attributes, billing zip, email domains, the masked `C`, `D`, `M`, `V` and `id_*` columns), which the Razorpay Payments API does not provide, so FraudLens does not create a misleading score for those rows.
+Razorpay payment records are not automatically sent to the model. The model expects Vesta's IEEE-CIS fields (card attributes, billing zip, email domains, the masked `C`, `D`, `M`, `V` and `id_*` columns), which the Razorpay Payments API does not provide, so FraudX does not create a misleading score for those rows.
 
 ## How the system works
 
@@ -146,7 +146,7 @@ Pending human review
         +--> refund if already captured
 ```
 
-There is no Razorpay API operation called "block payment." FraudLens demonstrates a hold by using Manual Capture and not capturing an authorization until a reviewer approves it.
+There is no Razorpay API operation called "block payment." FraudX demonstrates a hold by using Manual Capture and not capturing an authorization until a reviewer approves it.
 
 ## Dashboard pages
 
@@ -192,56 +192,268 @@ This page lists cases created during investigation. Analysts can filter cases by
 
 Case status and notes use the `fraud_cases` and `fraud_case_notes` Supabase tables. They are separate from Razorpay enforcement records, so marking a synthetic case does not affect a real payment.
 
+## The Kaggle dataset
+
+FraudX learns from **IEEE-CIS Fraud Detection**, a public Kaggle dataset of real, anonymized online payments provided by Vesta Corporation.
+
+| Item | Value |
+|---|---|
+| Transactions | 590,540 |
+| Labeled fraud | 20,663 (3.50%, about 1 in 29) |
+| Period | About six months, roughly December 2017 to May 2018 |
+
+Two files are used and joined on `TransactionID`:
+
+- `train_transaction.csv` has one row per payment, including the `isFraud` label (1 = fraud, 0 = legitimate).
+- `train_identity.csv` has device and browser details, available for only some payments.
+
+### What the columns mean
+
+| Columns | Meaning |
+|---|---|
+| `TransactionAmt`, `TransactionDT` | Amount, and time in seconds from an undisclosed start date |
+| `ProductCD` | Product type code |
+| `card1`-`card6`, `addr1`, `addr2` | Card attributes and billing area |
+| `P_emaildomain`, `R_emaildomain` | Purchaser and recipient email domains |
+| `C1`-`C14` | Counts |
+| `D1`-`D15` | Time gaps |
+| `M1`-`M9` | Match checks |
+| `V1`-`V339` | Signals engineered by Vesta |
+| `id_*`, `DeviceType`, `DeviceInfo` | Device and browser details |
+
+Vesta does not disclose the exact meaning of each `C`, `D`, `M`, and `V` column. Together they account for about 59% of the model's signal importance.
+
+### What we did with the data
+
+1. **Joined and sorted.** The two files are merged and ordered by time. Payments without identity details are kept.
+2. **Split by time.** The oldest 70% (413,378 payments) is for training. The newest 30% (177,162) is held out for testing.
+3. **Built a pseudo-customer.** The data has no customer ID, so one is estimated from card attributes, billing area, and account start day.
+4. **Created 42 signals.** Examples are payment velocity, unusual amount, rapid repeats, a new device or email, the customer's earlier averages, and how common a card is. History signals use only earlier payments.
+5. **Reduced the `V` columns.** The 80 most useful of 339 are kept, chosen on training data only.
+6. **Prepared the values.** Text columns become numeric codes learned from training data. Missing values stay missing, because XGBoost handles them directly.
+7. **Tuned XGBoost.** 8 parameter combinations were compared on two later time windows inside the training period.
+8. **Chose the review threshold.** 0.034 gave the fewest false alarms while still catching at least 79% of fraud on the most recent 20% of the training period.
+9. **Retrained and tested.** The final model was trained on the full 70% and evaluated on the held-out 30%.
+
+The sections below explain the main steps in simple terms. The example payments are made up.
+
+#### Joining the two files
+
+Both files use the same `TransactionID`, so the details of each payment can be placed in one row:
+
+| TransactionID | Amount (payment file) | Card (payment file) | Device (identity file) | `isFraud` |
+|---|---:|---|---|---:|
+| 101 | $50 | Visa | Unknown | 0 |
+| 102 | $900 | Mastercard | Mobile | 1 |
+
+Payment 101 has no identity details. It is kept, and the device is left empty.
+
+#### Cleaning the data
+
+Cleaning means getting messy records into a shape the model can learn from, without inventing facts:
+
+| Problem in the raw data | Example | What we do |
+|---|---|---|
+| Details split over two files | Device is in a separate file | Join them on `TransactionID` |
+| Rows not guaranteed in time order | A March payment listed before a February one | Sort by time |
+| Missing values | No device recorded | Leave them empty; never guess. "Missing" can itself be a clue |
+| Text the model cannot calculate with | `visa`, `gmail.com` | Give each common value a number code |
+| Very rare text values | An email domain seen 3 times | Treat as unknown (fewer than 20 uses), so the model does not memorize one-offs |
+| Too many similar columns | 339 `V` columns | Keep the 80 most useful |
+
+No payments are deleted, and unusual amounts are kept. A strange payment may be exactly the fraud we want to find.
+
+#### Training, validation, and test split
+
+```text
+Oldest ----------------------------------------------> Newest
+|    Learning 56%    |  Validation 14%  |    Test 30%    |
+|       study        |  practice exam   |   final exam   |
+```
+
+| Part | Share | Payments | Purpose |
+|---|---:|---:|---|
+| Learning | 56% | 330,702 | Fit the candidate models |
+| Validation | 14% | 82,676 | Help choose the model settings and set the 0.034 threshold |
+| Test | 30% | 177,162 | Measure the final result |
+
+Learning and validation together form the 70% training period. Once the settings and threshold were fixed, the model was retrained on that full 70%.
+
+- **Why split by time?** A real system learns from past payments to judge future ones. A random split would mix the two and make results look better than they are.
+- **Why have validation?** Choosing settings on the test data would be like seeing the exam paper early.
+- **Why 30% for testing?** It covers about two months and 6,125 frauds, which is a stronger check over time than a smaller test. A 70/15/15 split is also valid, but it has not been trained or compared here.
+
+#### Estimating the customer
+
+The data has no customer name or ID. Payments are treated as one customer's when the card details, billing area, and account start day all match:
+
+| Payment | Card | Billing area | Account start | Treated as |
+|---|---|---|---|---|
+| 1 | Visa 1234 | 315 | Day 10 | Customer A |
+| 2 | Visa 1234 | 315 | Day 10 | Customer A |
+| 3 | Visa 1234 | 420 | Day 55 | Customer B |
+
+This is an estimate and will sometimes be wrong.
+
+#### Creating the 42 signals
+
+The signals help the model judge whether a payment is normal for that customer. For example, suppose Customer A usually spends about $50 and a $900 payment arrives:
+
+| Question | Answer | Unusual? |
+|---|---|---|
+| Is the amount normal? | About 18 times the usual | Yes |
+| Was there another payment moments ago? | Yes, 2 minutes ago | Yes |
+| Has this device been used before? | No | Yes |
+| Has this email domain been used before? | Yes | No |
+
+| Group | Signals |
+|---|---|
+| Amount and time | `amount_log`, `amount_cents`, `hour_sin`, `hour_cos`, `weekday` |
+| Email | `email_mismatch` |
+| Card activity | `card_txn_count_1h`, `card_txn_count_24h` |
+| Customer activity | `uid_txn_count_prior`, `uid_txn_count_24h`, `seconds_since_uid_last_txn`, `rapid_repeat` |
+| Customer spending | `uid_amount_mean`, `uid_amount_std`, `uid_amount_zscore`, `amount_to_uid_mean_ratio` |
+| New for this customer | `uid_new_email`, `uid_new_device`, `uid_new_product` |
+| Customer's earlier averages (11) | `uid_C1_mean`, `uid_C13_mean`, `uid_D15_mean`, `uid_dist1_mean`, and similar |
+| Account start days (5) | `D2_start_day`, `D4_start_day`, `D10_start_day`, `D11_start_day`, `D15_start_day` |
+| How common a value is (7) | `card1_frequency`, `card1_addr1_frequency`, `DeviceInfo_frequency`, and similar |
+
+The last three groups were added to reduce false alarms. They help the model recognize a payment that looks unusual in general but is normal for that customer or card. "How common" is counted from training payments only.
+
+No single signal proves fraud. The model considers them together with the other inputs.
+
+#### Using only the past
+
+History signals use only payments made before the one being checked:
+
+| Date | Customer A pays | Used when checking 10 March? |
+|---|---:|---|
+| 1 March | $50 | Yes |
+| 5 March | $50 | Yes |
+| **10 March** | **$900** | This is the payment being checked |
+| 15 March | $1,000 | No, it has not happened yet |
+
+#### What training means
+
+Training is learning from past examples where the answer is already known:
+
+1. Show the model a payment's details, but not the answer.
+2. The model guesses how likely fraud is.
+3. Compare the guess with the real label.
+4. Adjust the model to make that mistake smaller.
+5. Repeat over all the training payments.
+
+The model is not given rules such as "block payments over $500". It finds the patterns itself. After training it stops learning: scoring a new payment uses what it learned but does not change the model.
+
+#### What XGBoost does
+
+XGBoost builds many small **decision trees**. Each tree is a short list of yes/no questions:
+
+```text
+Is the amount far above this customer's usual?
+|-- No  --> lower the risk a little
+`-- Yes --> Is the device new for this customer?
+            |-- No  --> raise the risk a little
+            `-- Yes --> raise the risk more
+```
+
+One tree is a weak judge. XGBoost adds trees one at a time, and **each new tree focuses on the mistakes left by the trees before it**. The final score combines all of them:
+
+| Step | Fraud risk for one payment (made-up numbers) |
+|---|---:|
+| Starting guess | 3% |
+| After tree 1: amount is unusual | 10% |
+| After tree 2: device is new | 24% |
+| After tree 3: email domain is familiar | 19% |
+| ...after all trees | 21% |
+
+The score is then compared with the review threshold. At or above it, the payment is flagged for a person to check.
+
+We use XGBoost because it works well on table-shaped data, handles missing values without guessing, finds combinations of clues, and can be explained with SHAP. In our comparison it also ranked fraud better than logistic regression and random forest (see [Model summary](#model-summary)).
+
+Two words that appear in the results:
+
+- **Precision:** of the payments we flagged, how many were really fraud? Low precision means many false alarms.
+- **Recall:** of all the real frauds, how many did we flag? Low recall means missed fraud.
+
+Raising the threshold gives fewer false alarms but misses more fraud. Lowering it does the opposite.
+
+#### Model inputs
+
+The final model has 214 inputs:
+
+| Input group | Count |
+|---|---:|
+| Transaction amount | 1 |
+| Signals created by FraudX | 42 |
+| Numeric IEEE-CIS columns (card, address, distance, `C`, `D`, `id_*`) | 60 |
+| Selected `V` columns | 80 |
+| Text columns converted to codes | 31 |
+
+See [Model summary](#model-summary) for results and [Known limitations](#known-limitations) for what they do not show. The dashboard's 80 demo transactions are synthetic and do not come from this dataset.
+
 ## Model summary
 
 The model is trained on the [IEEE-CIS Fraud Detection](https://www.kaggle.com/competitions/ieee-fraud-detection/data) training data: 590,540 real, anonymized e-commerce transactions with 20,663 labeled frauds (3.50%), joined to identity records where available. Vesta Corporation provided the data. It spans about six months (the dataset gives only a seconds offset, so dates are approximated from a 2017-11-30 reference).
 
-The oldest 70% of transactions train the model. The newest 30% (177,162 transactions, about 2018-03-30 to 2018-05-31) are held out as the test window and used once.
+The oldest 70% of transactions train the model. The newest 30% (177,162 transactions, about 2018-03-30 to 2018-05-31) are held out as the test window. They were never used to choose features, settings, or the threshold. Two model versions have now been evaluated on them: the first model and this one.
 
 | Metric | Held-out result |
 |---|---:|
 | Model | Tuned, uncalibrated XGBoost |
-| Decision threshold | 0.15 |
-| Precision | 17.84% |
-| Recall | 79.77% |
-| F1 | 29.16% |
-| False-positive rate | 13.16% |
-| Share of transactions flagged | 15.46% |
-| PR-AUC | 0.5496 |
-| ROC-AUC | 0.9094 |
-| Brier score | 0.0301 |
+| Decision threshold | 0.034 |
+| Precision | 28.21% |
+| Recall | 75.54% |
+| F1 | 41.08% |
+| False-positive rate | 6.88% |
+| Share of transactions flagged | 9.26% |
+| PR-AUC | 0.6037 |
+| ROC-AUC | 0.9281 |
+| Brier score | 0.0205 |
 
 At this threshold:
 
 | Outcome | Transactions |
 |---|---:|
-| True positives | 4,886 |
-| False positives | 22,502 |
-| True negatives | 148,535 |
-| False negatives | 1,239 |
+| True positives | 4,627 |
+| False positives | 11,775 |
+| True negatives | 159,262 |
+| False negatives | 1,498 |
+
+#### Fewer false alarms than the first model
+
+| On the same held-out payments | First model | Current model |
+|---|---:|---:|
+| False alarms | 22,502 | 11,775 (48% fewer) |
+| Frauds caught, out of 6,125 | 4,886 | 4,627 (259 fewer) |
+| False alarms when both catch about 80% of fraud | 22,502 | 16,484 (27% fewer) |
+
+The last row is the fair measure of how much better the model itself is. The rest of the drop comes from stricter flagging, which misses some more fraud. The threshold was set to keep recall at 79% on the validation window, but on the later test window it reached 75.5%, because behavior changes over time.
 
 Compared with the other models on the same held-out window (descriptive only; this ranking did not select the saved model):
 
 | Model | PR-AUC | ROC-AUC |
 |---|---:|---:|
-| Tuned XGBoost (saved model) | 0.5496 | 0.9094 |
-| Tuned XGBoost, calibrated | 0.5421 | 0.9092 |
-| Random forest | 0.4673 | 0.8741 |
-| Logistic regression | 0.2512 | 0.8429 |
+| Tuned XGBoost (saved model) | 0.6037 | 0.9281 |
+| Tuned XGBoost, calibrated | 0.5946 | 0.9277 |
+| Random forest | 0.4671 | 0.8813 |
+| Logistic regression | 0.2547 | 0.8446 |
 
 ### How to interpret these results
 
-The validation policy assigns an illustrative cost of `$5` to reviewing a legitimate payment and `$100` to missing a fraud. Under that assumption the threshold was chosen on a validation window inside the training period, and the total illustrative cost on the held-out window is $236,410. These costs are assumptions, not observed losses. The threshold-sensitivity explorer on the Overview page lets you see how other cost ratios move the threshold.
+The review threshold follows one rule, applied on a validation window inside the training period: keep catching at least 79% of fraud (the first model's level there), then allow as few false alarms as possible. To change that balance, edit `MIN_RECALL` in `backend/src/evaluate.py` and retrain. The number 0.034 looks low, but most legitimate payments score far below it.
 
-The threshold is sensitive to that assumption. At the earlier `$500` miss cost, the cost-optimal rule on this dataset would flag about 42% of all transactions, which is not a realistic review workload (precision about 7.5%).
+To compare options in money terms, the reports also assign an illustrative cost of `$5` to reviewing a legitimate payment and `$100` to missing a fraud. On that basis the total on the held-out window is $208,675, down from $236,410 for the first model. These costs are assumptions, not observed losses.
 
-In practical terms, about 82 of every 100 transactions flagged at the saved threshold are false positives. This is why FraudLens is designed for human review and not automatic payment blocking.
+The cheapest threshold is sensitive to them. If a missed fraud cost `$500`, the cheapest rule on the held-out window would flag about 32% of all transactions (precision about 10%), a much larger review workload.
+
+In practical terms, about 72 of every 100 transactions flagged at the saved threshold are false positives. This is why FraudX is designed for human review and not automatic payment blocking.
 
 Performance is in the range reported for this public benchmark. It is a result on one dataset from one merchant ecosystem in 2017 to 2018. It is not a Razorpay business metric and does not prove production accuracy.
 
 ### Model features and training
 
-IEEE-CIS has no customer, device or country identifiers, so FraudLens builds a **pseudo-customer** from card attributes (`card1`-`card6`), billing zip (`addr1`) and an estimated account start day (`TransactionDT / 86400 - D1`). This is the common community heuristic. It will sometimes merge or split real customers, so the "customer profile" signals approximate behavior and do not verify identity.
+IEEE-CIS has no customer, device or country identifiers, so FraudX builds a **pseudo-customer** from card attributes (`card1`-`card6`), billing zip (`addr1`) and an estimated account start day (`TransactionDT / 86400 - D1`). This is the common community heuristic. It will sometimes merge or split real customers, so the "customer profile" signals approximate behavior and do not verify identity.
 
 History features use only transactions that happened before the row being scored. Transactions with the same timestamp cannot observe one another.
 
@@ -253,11 +465,14 @@ Signals include:
 - Purchaser vs recipient email-domain mismatch.
 - Time since the profile's previous transaction, and rapid repeats within five minutes.
 - Time of day and weekday.
+- The customer profile's earlier averages of 11 Vesta columns.
+- Calendar start days derived from five Vesta time gaps (`D2`, `D4`, `D10`, `D11`, `D15`).
+- How common the card, billing area, email domain, device and browser were in the training window.
 - Vesta's own masked columns, passed through unchanged: `C1`-`C14`, `D1`-`D15`, `M1`-`M9`, `id_*`, device type and info, and 80 of the 339 `V` columns. The 80 were chosen by gain on the training window only (`python -m backend.src.select_v_features`).
 
 Vesta does not disclose what the masked columns mean, so explanations for those signals can only name the column and its value.
 
-Training uses a chronological 70/30 split. XGBoost parameters are selected with expanding temporal validation folds (a 13-candidate random search, because each candidate fits on about 400,000 rows), and the operating threshold is selected on a final validation window before one evaluation on the held-out test window.
+Training uses a chronological 70/30 split. XGBoost parameters are selected with expanding temporal validation folds (8 candidates in a range narrowed by earlier experiments on the same folds, because each fits on up to 330,000 rows), and the operating threshold is selected on a final validation window before one evaluation on the held-out test window.
 
 The training search uses seed `20260903`.
 
@@ -268,7 +483,7 @@ python -m backend.src.train
 python -m backend.src.global_importance
 ```
 
-Training takes roughly 10 minutes on a recent laptop. The saved model is written to `backend/models/fraud_detector.joblib`.
+Training takes roughly 15 minutes on a recent laptop. The saved model is written to `backend/models/fraud_detector.joblib`.
 
 ### Uploading your own data
 
@@ -276,7 +491,7 @@ The CSV tester expects the IEEE-CIS column format. Only these are required: an a
 
 ## Evidence reports and chat
 
-For a flagged model-scored transaction, FraudLens:
+For a flagged model-scored transaction, FraudX:
 
 1. Finds the strongest positive SHAP contributors.
 2. Converts those values into deterministic evidence, such as unusual velocity, geography mismatch, amount deviation, or a new device.
@@ -382,7 +597,7 @@ The OAuth redirect URI and scope approval must also be configured in the Razorpa
 - Refunds use a stable idempotency key.
 - Every payment mutation requires an explicit human action.
 
-An uncaptured authorization is not immediately cancelled by FraudLens. Razorpay releases or refunds it according to the account's configured authorization timeout.
+An uncaptured authorization is not immediately cancelled by FraudX. Razorpay releases or refunds it according to the account's configured authorization timeout.
 
 ## API endpoints
 
@@ -409,11 +624,45 @@ Uploaded datasets are isolated from one another while preserving chronological f
 
 ## Run the tests
 
-Run the full suite:
+Run the full suite from the repository root:
 
 ```bash
 python -m pytest -q
 ```
+
+Use `python -m pytest -v` to list every test by name.
+
+### What the tests cover
+
+The suite has 140 tests in 16 files.
+
+| Area | File | Tests | What it checks |
+|---|---|---:|---|
+| Razorpay | `test_razorpay_enforcement.py` | 15 | Webhook signatures, duplicate events, exact-amount capture, no capture after confirmed fraud, no repeated capture or refund, and the audit log |
+| Razorpay | `test_razorpay_oauth.py` | 6 | Connecting and disconnecting an account, fetching payments, and refusing live mode |
+| Razorpay | `test_mock_enforcement.py` | 1 | The simulated payment actions have no real gateway or HTTP dependency |
+| Model | `test_features.py` | 15 | Feature values, and that future transactions never influence earlier ones |
+| Model | `test_evaluate.py` | 6 | Metrics, costs, and use of the threshold chosen on validation data |
+| Model | `test_global_importance.py` | 5 | Signal grouping and importance percentages |
+| Model | `test_production_explanations.py` | 4 | The saved model loads, and its reasons are readable and match its decisions |
+| Uploads and reports | `test_report.py` | 12 | Reports and chat stay grounded in evidence and work without Azure OpenAI |
+| Uploads and reports | `test_dataset_api.py` | 9 | Batch scoring, input validation, and behavior when storage is unavailable |
+| Uploads and reports | `test_dataset_store.py` | 2 | Saving uploaded rows and their results |
+| Cases and storage | `test_case_api.py` | 8 | API routes for case status and notes |
+| Cases and storage | `test_case_store.py` | 7 | Case storage requests to Supabase |
+| Cases and storage | `test_case_client.py` | 6 | The dashboard's calls to the case API |
+| Cases and storage | `test_supabase_store.py` | 6 | Payment-review storage and the choice of SQLite or Supabase |
+| Dashboard | `test_dashboard_processing.py` | 23 | CSV parsing, filters, cost calculations, and safe exports |
+| Dashboard | `test_dashboard_ui.py` | 15 | Page loading, main interactions, and key layout rules |
+
+`conftest.py` contains no tests. It gives each test a temporary SQLite database and blanks the Supabase credentials, so tests do not touch a real project.
+
+### What the tests do not prove
+
+- Razorpay, Supabase, and Azure OpenAI are replaced with fakes, so passing tests do not confirm that real credentials or services work.
+- The tests check that the code behaves as expected. They do not measure model accuracy; see [Model summary](#model-summary) for that.
+
+### Run part of the suite
 
 Run only the dashboard tests:
 
@@ -455,7 +704,13 @@ The second command should return no output.
 
 ```text
 frontend/
-  app.py                    Streamlit dashboard and navigation
+  app.py                    Entry point: page setup, connection, navigation, routing
+  views/                    One module per dashboard page, plus the CSV tester
+  config.py                 Environment settings and artifact paths
+  connection.py             Razorpay connection screen
+  transactions.py           Demo, Razorpay, and scored-CSV transaction loading
+  case_panels.py            Case status and notes panels shared by two pages
+  ui.py                     Branding, shared labels, and small helpers
   redesign.css              Dashboard styling
   processing.py             Filtering, reports, and API adapters
   mock_enforcement.py       Session-only payment actions
@@ -489,7 +744,9 @@ For separate deployments, install `frontend/requirements.txt` in the Streamlit s
 - Vesta masks the meaning of the `C`, `D`, `M`, `V` and most `id_*` columns, so explanations for those signals can only name the column and its value.
 - There is no IP geolocation in the data, so no billing-vs-IP country signal is available.
 - The dashboard's 80 demo transactions are still synthetic UI fixtures.
-- The $5 / $100 review costs are illustrative assumptions, and the saved threshold depends on them.
+- The $5 / $100 review costs are illustrative assumptions.
+- About 7 in 10 flagged payments are still false alarms, and about 1 in 4 frauds is missed on the held-out window.
+- Start-day signals depend on the calendar, so scores for payments dated far outside the dataset's 2017 to 2018 period are less reliable. The model needs regular retraining.
 - Real Razorpay payment rows are not model-scored without additional enrichment data.
 - There is no production webhook pipeline for real-time model scoring.
 - Test Mode capture and refund actions require a human click.
@@ -512,4 +769,4 @@ For separate deployments, install `frontend/requirements.txt` in the Streamlit s
 
 The reporting structure was informed by the public [Financial Fraud Risk Engine](https://github.com/AmirhosseinHonardoust/Financial-Fraud-Risk-Engine), and the model comparison was inspired by [FraudGuard-ML](https://github.com/Arindam-GitH/FraudGuard-ML).
 
-FraudLens trains on the public [IEEE-CIS Fraud Detection](https://www.kaggle.com/competitions/ieee-fraud-detection) dataset provided by Vesta Corporation through Kaggle, subject to the competition's terms. The chronological feature pipeline, training process, scoring logic, enforcement code, and dashboard implementation are its own.
+FraudX trains on the public [IEEE-CIS Fraud Detection](https://www.kaggle.com/competitions/ieee-fraud-detection) dataset provided by Vesta Corporation through Kaggle, subject to the competition's terms. The chronological feature pipeline, training process, scoring logic, enforcement code, and dashboard implementation are its own.

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from backend.src.evaluate import (
     best_cost_threshold,
+    fewest_false_alarms_threshold,
     metrics_at_threshold,
     sweep_thresholds,
     write_evaluation_artifacts,
@@ -33,6 +34,15 @@ def test_cost_sensitive_search_can_prefer_lower_threshold():
     chosen = best_cost_threshold(curve)
     assert chosen["threshold"] == pytest.approx(0.4)
     assert chosen["total_cost"] == pytest.approx(2)
+
+
+def test_threshold_policy_minimizes_false_alarms_at_the_required_recall():
+    y = np.array([1, 1, 0, 0])
+    curve = sweep_thresholds(y, np.array([0.8, 0.45, 0.6, 0.1]), [0.05, 0.4, 0.7])
+    assert fewest_false_alarms_threshold(curve, 0.5)["threshold"] == pytest.approx(0.7)
+    assert fewest_false_alarms_threshold(curve, 0.9)["threshold"] == pytest.approx(0.4)
+    with pytest.raises(ValueError, match="no threshold"):
+        fewest_false_alarms_threshold(curve[curve["recall"] < 0.9], 0.9)
 
 
 def test_negative_cost_is_rejected():
